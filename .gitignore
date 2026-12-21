@@ -1,0 +1,59 @@
+# ==========================================
+# Python / 虚拟环境 / 缓存
+# ==========================================
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ==========================================
+# 运行日志与临时文件
+# ==========================================
+logs/
+*.log
+_tmp/
+_diagnose_*.png
+*.tmp
+*.bak
+
+# ==========================================
+# 遥感影像数据与分析输出（保留目录结构）
+# ==========================================
+data/input/*
+!data/input/.gitkeep
+data/output/*
+!data/output/.gitkeep
+data/temp/
+data/geojson/
+data/nir_test/
+data/test_suite/
+*.tif
+*.tiff
+*.tfw
+*.aux.xml
+*.ovr
+
+# ==========================================
+# 大模型缓存与旧版备份权重
+# （保留当前主权重 models/best.pt 与 model_manifest.json）
+# ==========================================
+models/best_result5_legacy.pt
+models/water_seg/
+models/*.onnx
+models/*.engine
+sam2*.pt
+
+# ==========================================
+# IDE / 操作系统文件
+# ==========================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

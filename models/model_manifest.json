@@ -1,0 +1,20 @@
+{
+  "active_model": "models/best.pt",
+  "source_run": "D:\\YOLO_River\\result_train\\result28_v8s_pass3\\weights\\best.pt",
+  "architecture": "yolov8s",
+  "imgsz": 960,
+  "epochs": 500,
+  "metrics": {
+    "precision": 0.9284,
+    "recall": 0.7506,
+    "mAP50": 0.7887,
+    "mAP50_95": 0.4421
+  },
+  "classes": {
+    "0": "occupation",
+    "1": "construction",
+    "2": "mining",
+    "3": "piling"
+  },
+  "legacy_backup": "models/best_result5_legacy.pt"
+}

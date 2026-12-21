@@ -1,0 +1,74 @@
+# ==========================================
+# 模型配置 (默认锁定 result28_v8s_pass3)
+# ==========================================
+model:
+  path: models/best.pt
+
+# ==========================================
+# YOLO 四乱检测与大图滑窗切片参数 (Geo-SAHI)
+# ==========================================
+detect:
+  imgsz: 960
+  conf: 0.35
+  iou: 0.45
+  device: 0
+  save: false
+  use_slicing: true           # 大图自动启用分块滑窗切片推理
+  slice_trigger_size: 1280    # 影像最大边超过此值时自动切片
+  slice_size: 960             # 切片大小 (与训练 imgsz 1:1 对齐)
+  overlap_ratio: 0.20         # 切片重叠比例
+  batch_size: 4               # GPU 批量推理尺寸 (适配 RTX 3060 6GB)
+  merge_iou: 0.45             # 跨切片同类 NMS 阈值
+  merge_ios: 0.65             # 跨切片嵌套框 IoS 抑制阈值
+
+# ==========================================
+# 水域提取参数 (双模态：多光谱聚类 + 纯RGB深度分割/SAM2)
+# ==========================================
+water:
+  method: auto                # auto / waterdetect_cluster / mndwi_otsu / ndwi_otsu / rgb_deep_seg / sam2_interactive / rgb_index
+  ndwi_threshold: 0.0         # NDWI阈值 (>阈值判为水体)
+  use_otsu: true              # 使用Otsu自动阈值
+  green_band: 2               # 绿波段索引 (1-based, 回退)
+  nir_band: 4                 # 近红外波段索引 (1-based, 回退)
+  min_area_pixels: 100        # 最小水域面积(像素)
+  min_area_m2: 500.0          # 最小水域图斑面积(m²)
+  cluster_samples: 20000      # WaterDetect 聚类采样像素数
+  cluster_components: 5       # 聚类簇数
+  rgb_tile_size: 512          # RGB 深度分割滑窗尺寸
+  rgb_tile_overlap: 128       # RGB 深度分割重叠像素
+  rgb_prob_threshold: 0.42    # RGB 深度分割概率阈值
+  reconnect_bridges: true     # 跨江大桥河道自动连通缝合
+  sam2_model: sam2.1_t.pt     # Ultralytics SAM2 Tiny 权重名
+
+# ==========================================
+# 四乱检测参数
+# ==========================================
+illegal:
+  buffer_distance_m: 50       # 河湖岸线管理缓冲区距离(米)
+
+# 标准英文类别到中文映射 (实际推理按 model.names 动态映射，不依赖数字 ID)
+siluan_en_to_cn:
+  occupation: 乱占
+  construction: 乱建
+  mining: 乱采
+  piling: 乱堆
+
+# ==========================================
+# 多期变化检测与岸线分析参数
+# ==========================================
+change:
+  min_area_m2: 100            # 最小变化面积(m²)
+  match_distance_m: 30        # 目标匹配最大中心距(m)
+  match_iou_threshold: 0.15   # 目标匹配优先 IoU 阈值
+  encroachment_dist_m: 20     # 水域缩减与四乱关联判定距离(m)
+  shoreline_step_m: 50        # 岸线法向断面步长(m)
+  shoreline_transect_len_m: 100  # 断面单侧长度(m)
+  enable_tinycd: false        # 可选：岸线缓冲区 TinyCD 像素级语义变化兜底
+  max_snapshot_crops: 50      # 最多生成的局部前后对比缩略图数量
+
+# ==========================================
+# 数据目录
+# ==========================================
+paths:
+  input: data/input
+  output: data/output

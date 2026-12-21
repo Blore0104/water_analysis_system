@@ -1,0 +1,176 @@
+"""
+水域分析系统 - 命令行入口
+============================
+功能：
+1. 遥感影像水域面积测算
+2. 多期遥感影像差异对比（四乱检测）
+
+用法：
+    python main.py single <tif_path>               # 单期影像分析
+    python main.py compare <tif1> <tif2>            # 两期影像对比
+    python main.py batch <input_dir>                 # 批量处理
+    python main.py web                               # 启动Web界面
+"""
+
+import sys
+import os
+import argparse
+import logging
+
+# 确保src在路径中
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from src.utils.config import Config
+from src.utils.logger import logger
+from src.water.water_analyzer import WaterAnalyzer
+from src.detection.batch import BatchProcessor
+
+
+def cmd_single(args):
+    """单期影像分析"""
+    analyzer = WaterAnalyzer(
+        model_path=args.model,
+        output_dir=args.output,
+        ndwi_threshold=args.ndwi_threshold,
+        use_otsu=args.otsu,
+        water_method=args.water_method,
+        use_slicing=not args.no_slicing,
+    )
+    result = analyzer.analyze_single_image(
+        args.input,
+        run_water=not args.no_water,
+        run_illegal=not args.no_illegal,
+        visualize=not args.no_viz,
+        conf_threshold=args.conf,
+    )
+    return result
+
+
+def cmd_compare(args):
+    """两期影像对比"""
+    analyzer = WaterAnalyzer(
+        model_path=args.model,
+        output_dir=args.output,
+        ndwi_threshold=args.ndwi_threshold,
+        use_otsu=args.otsu,
+        water_method=args.water_method,
+        use_slicing=not args.no_slicing,
+        enable_tinycd=args.tinycd,
+    )
+    result = analyzer.compare_two_images(
+        args.tif1,
+        args.tif2,
+        period1_label=args.label1,
+        period2_label=args.label2,
+        visualize=not args.no_viz,
+        conf_threshold=args.conf,
+    )
+    return result
+
+
+def cmd_batch(args):
+    """批量处理"""
+    processor = BatchProcessor(
+        model_path=args.model,
+        output_dir=args.output,
+        ndwi_threshold=args.ndwi_threshold,
+        use_otsu=args.otsu,
+        water_method=args.water_method,
+    )
+    results = processor.process_directory(args.input_dir)
+    print(f"\n批量处理完成! 共 {len(results)} 个影像")
+    print(f"结果输出到: {args.output}")
+
+
+def cmd_web(args):
+    """启动Streamlit Web界面"""
+    import subprocess
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    project_dir = os.path.dirname(script_dir)
+    app_path = os.path.join(project_dir, "streamlit_app.py")
+
+    if not os.path.exists(app_path):
+        print(f"错误: 未找到Web界面文件 {app_path}")
+        sys.exit(1)
+
+    print("启动Web界面...")
+    subprocess.run([
+        sys.executable, "-m", "streamlit", "run", app_path,
+        "--server.port", str(args.port),
+        "--server.address", "0.0.0.0",
+    ])
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="水域分析系统 - 遥感影像水域面积测算与四乱变化检测",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例:
+  python run.py single data/input/cq_2605261038.tif
+  python run.py compare image_2020.tif image_2024.tif --label1 2020年 --label2 2024年
+  python run.py batch data/input/
+  python run.py web
+        """
+    )
+
+    subparsers = parser.add_subparsers(dest="command", help="子命令")
+
+    # ---- single ----
+    p_single = subparsers.add_parser("single", help="单期影像水域分析")
+    p_single.add_argument("input", help="输入GeoTIFF影像路径")
+    p_single.add_argument("-m", "--model", default="models/best.pt", help="YOLO模型路径")
+    p_single.add_argument("-o", "--output", default="data/output", help="输出目录")
+    p_single.add_argument("--water-method", default="auto", help="水体提取引擎 (auto/waterdetect_cluster/rgb_deep_seg/mndwi_otsu/rgb_index)")
+    p_single.add_argument("--ndwi-threshold", type=float, default=0.0, help="NDWI阈值 (默认0.0, 水体>阈值)")
+    p_single.add_argument("--otsu", action="store_true", help="使用Otsu自动阈值")
+    p_single.add_argument("--conf", type=float, default=None, help="YOLO置信度阈值")
+    p_single.add_argument("--no-slicing", action="store_true", help="禁用大图滑窗切片推理")
+    p_single.add_argument("--no-water", action="store_true", help="跳过水域提取")
+    p_single.add_argument("--no-illegal", action="store_true", help="跳过四乱检测")
+    p_single.add_argument("--no-viz", action="store_true", help="跳过可视化")
+    p_single.set_defaults(func=cmd_single)
+
+    # ---- compare ----
+    p_compare = subparsers.add_parser("compare", help="两期影像差异对比")
+    p_compare.add_argument("tif1", help="前期影像路径")
+    p_compare.add_argument("tif2", help="后期影像路径")
+    p_compare.add_argument("-m", "--model", default="models/best.pt", help="YOLO模型路径")
+    p_compare.add_argument("-o", "--output", default="data/output", help="输出目录")
+    p_compare.add_argument("--label1", default="前期", help="前期标签")
+    p_compare.add_argument("--label2", default="后期", help="后期标签")
+    p_compare.add_argument("--water-method", default="auto", help="水体提取引擎")
+    p_compare.add_argument("--ndwi-threshold", type=float, default=0.0, help="NDWI阈值")
+    p_compare.add_argument("--otsu", action="store_true", help="使用Otsu自动阈值")
+    p_compare.add_argument("--conf", type=float, default=None, help="YOLO置信度阈值")
+    p_compare.add_argument("--no-slicing", action="store_true", help="禁用大图滑窗切片推理")
+    p_compare.add_argument("--tinycd", action="store_true", help="开启岸线缓冲区 TinyCD 像素级变化兜底")
+    p_compare.add_argument("--no-viz", action="store_true", help="跳过可视化")
+    p_compare.set_defaults(func=cmd_compare)
+
+    # ---- batch ----
+    p_batch = subparsers.add_parser("batch", help="批量影像处理")
+    p_batch.add_argument("input_dir", help="输入影像目录")
+    p_batch.add_argument("-m", "--model", default="models/best.pt", help="YOLO模型路径")
+    p_batch.add_argument("-o", "--output", default="data/output", help="输出目录")
+    p_batch.add_argument("--water-method", default="auto", help="水体提取引擎")
+    p_batch.add_argument("--ndwi-threshold", type=float, default=0.0, help="NDWI阈值")
+    p_batch.add_argument("--otsu", action="store_true", help="使用Otsu自动阈值")
+    p_batch.set_defaults(func=cmd_batch)
+
+    # ---- web ----
+    p_web = subparsers.add_parser("web", help="启动Web可视化界面")
+    p_web.add_argument("-p", "--port", type=int, default=8501, help="服务端口 (默认8501)")
+    p_web.set_defaults(func=cmd_web)
+
+    args = parser.parse_args()
+
+    if args.command is None:
+        parser.print_help()
+        return
+
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
