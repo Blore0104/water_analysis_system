@@ -1,5 +1,7 @@
 # ==========================================
 # 模型配置 (默认锁定 result28_v8s_pass3)
+# 许可证：models/best.pt 为 Ultralytics YOLOv8 权重（AGPL-3.0），仅保留为 legacy 基线；
+# 商用/对外部署默认不得依赖，需替换为可商用许可的检测模型或另行取得授权。
 # ==========================================
 model:
   path: models/best.pt
@@ -23,6 +25,8 @@ detect:
 
 # ==========================================
 # 水域提取参数 (双模态：多光谱聚类 + 纯RGB深度分割/SAM2)
+# 许可证：rgb_deep_seg 依赖 SegFormer-LoveDA（非商用/学术许可），仅保留为 legacy 基线；
+# 商用构建不得作为默认路径，默认替代模型由 CTO 结合 RESEARCH 清单确定。
 # ==========================================
 water:
   method: auto                # auto / waterdetect_cluster / mndwi_otsu / ndwi_otsu / rgb_deep_seg / sam2_interactive / rgb_index

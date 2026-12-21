@@ -16,5 +16,33 @@
     "2": "mining",
     "3": "piling"
   },
+  "license": {
+    "license_id": "AGPL-3.0",
+    "commercial_allowed": false,
+    "legacy_baseline": true,
+    "note": "Ultralytics YOLOv8 权重；仅保留为 legacy 基线，商用/对外部署默认禁用并须替换为可商用许可模型或另行取得商业授权"
+  },
+  "license_registry": {
+    "models/best.pt": {
+      "role": "legacy_yolov8s_four_issues",
+      "license": "AGPL-3.0 (Ultralytics YOLOv8)",
+      "commercial_allowed": false,
+      "status": "legacy_baseline_disabled_for_commercial_default"
+    },
+    "models/water_seg/loveda_segformer_b2/": {
+      "role": "legacy_rgb_water_segmentation",
+      "source": "wu-pr-gw/segformer-b2-finetuned-with-LoveDA (HuggingFace)",
+      "license": "SegFormer-LoveDA (非商用/学术许可，权重未入库)",
+      "commercial_allowed": false,
+      "status": "legacy_baseline_disabled_for_commercial_default",
+      "present_in_repo": false
+    }
+  },
+  "commercial_compliance": {
+    "decision_date": "2026-12-21",
+    "usage": "commercial_or_external_deployment",
+    "policy": "默认发布路径的模型、代码、训练/微调数据必须可商用(MIT/Apache-2.0/BSD/CC-BY 等)并在许可证登记表记录来源与许可证；非商用 legacy 保留但不作为商用默认",
+    "pending_selection": "默认替代模型(可商用 U-Net/DeepLabV3+ 与 Apache/BSD 检测框架)待 CTO 结合 RESEARCH 清单确定"
+  },
   "legacy_backup": "models/best_result5_legacy.pt"
 }

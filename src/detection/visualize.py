@@ -47,6 +47,48 @@ COLORS = {
 }
 
 
+def _align_gdf_to_crs(gdf: Optional[gpd.GeoDataFrame], crs) -> Optional[gpd.GeoDataFrame]:
+    """将矢量图层对齐到影像 CRS，保证与 imshow(extent=影像范围) 处于同一坐标系。"""
+    if gdf is None or len(gdf) == 0 or crs is None or gdf.crs is None:
+        return gdf
+    try:
+        return gdf.to_crs(crs)
+    except Exception:
+        return gdf
+
+
+def _stretch_rgb(raw_rgb: np.ndarray) -> np.ndarray:
+    """(H,W,3) 任意 dtype → uint8；非 uint8 做逐通道 2%~98% 拉伸。"""
+    if raw_rgb.dtype == np.uint8:
+        return raw_rgb
+    rf = raw_rgb.astype(np.float32)
+    out = np.zeros(rf.shape, dtype=np.uint8)
+    for ci in range(rf.shape[2]):
+        ch = rf[:, :, ci]
+        valid = ch[ch > 0]
+        lo, hi = np.percentile(valid, [2, 98]) if valid.size > 16 else (0.0, 1.0)
+        out[:, :, ci] = (np.clip((ch - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8)
+    return out
+
+
+def _read_display_rgb(src, max_pixels: int = 10_000_000) -> np.ndarray:
+    """按波段描述/ColorInterp 自动识别 R/G/B，不硬编码 (1,2,3) 波段。"""
+    from src.detection.geo_transform import _detect_band_types
+    det = _detect_band_types(src)
+    r_b = det.get("red") or 1
+    g_b = det.get("green") or min(2, src.count)
+    b_b = det.get("blue") or min(3, src.count)
+    raw = np.stack([src.read(r_b), src.read(g_b), src.read(b_b)], axis=-1)
+    rgb = _stretch_rgb(raw)
+    h, w = rgb.shape[:2]
+    if h * w > max_pixels:
+        scale = np.sqrt(max_pixels / (h * w))
+        new_h, new_w = max(1, int(h * scale)), max(1, int(w * scale))
+        from PIL import Image
+        rgb = np.array(Image.fromarray(rgb).resize((new_w, new_h)))
+    return rgb
+
+
 class Visualizer:
     """分析结果可视化"""
 
@@ -74,40 +116,17 @@ class Visualizer:
         """
         fig, ax = plt.subplots(1, 1, figsize=(16, 12))
 
-        # 底图：按波段自动识别结果读取真彩色 RGB（兼容 BGRN 多光谱与 16-bit 百分位拉伸）
-        from src.detection.geo_transform import _detect_band_types
+        # 底图：按波段自动识别真彩色，并统一使用影像 CRS 范围作为 extent（不再用像素坐标）
         with rasterio.open(tif_path) as src:
-            det_bands = _detect_band_types(src)
-            r_b = det_bands.get("red") or 1
-            g_b = det_bands.get("green") or min(2, src.count)
-            b_b = det_bands.get("blue") or min(3, src.count)
-            raw_rgb = np.stack([src.read(r_b), src.read(g_b), src.read(b_b)], axis=-1)
-            if raw_rgb.dtype == np.uint8:
-                rgb = raw_rgb
-            else:
-                rf = raw_rgb.astype(np.float32)
-                rgb = np.zeros(rf.shape, dtype=np.uint8)
-                for ci in range(3):
-                    ch = rf[:, :, ci]
-                    valid = ch[ch > 0]
-                    lo, hi = np.percentile(valid, [2, 98]) if valid.size > 16 else (0.0, 1.0)
-                    rgb[:, :, ci] = (np.clip((ch - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8)
+            rgb = _read_display_rgb(src)
+            bounds = src.bounds
+            src_crs = src.crs
+        extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+        ax.imshow(rgb, extent=extent, origin="upper")
 
-        # 缩略显示(避免内存问题)
-        h, w = rgb.shape[:2]
-        if h * w > 10000000:
-            scale = np.sqrt(10000000 / (h * w))
-            new_h, new_w = int(h * scale), int(w * scale)
-            from PIL import Image
-            rgb = np.array(Image.fromarray(rgb.astype(np.uint8)).resize((new_w, new_h)))
-
-        ax.imshow(rgb, extent=[
-            rgb.shape[1], 0,  # 反转x轴
-            rgb.shape[0], 0,
-        ])
-
-        # 叠加水域边界
-        if water_gdf is not None and len(water_gdf) > 0:
+        # 叠加水域边界（对齐到影像 CRS）
+        water_plot = _align_gdf_to_crs(water_gdf, src_crs)
+        if water_plot is not None and len(water_plot) > 0:
             type_colors = {
                 'river': COLORS['river'],
                 'lake': COLORS['lake'],
@@ -117,16 +136,22 @@ class Visualizer:
             }
 
             for wtype, color in type_colors.items():
-                subset = water_gdf[water_gdf['type'] == wtype]
+                subset = water_plot[water_plot['type'] == wtype]
                 if len(subset) > 0:
                     subset.plot(ax=ax, color=color, alpha=0.5, edgecolor='white',
                                linewidth=0.5, label=wtype)
 
             ax.legend(loc='upper right', fontsize=8)
 
+        ax.set_xlim(extent[0], extent[1])
+        ax.set_ylim(extent[2], extent[3])
         ax.set_title('水域分布图', fontsize=14, fontweight='bold')
-        ax.set_xlabel('像素列')
-        ax.set_ylabel('像素行')
+        if src_crs is not None and src_crs.is_geographic:
+            ax.set_xlabel('经度')
+            ax.set_ylabel('纬度')
+        else:
+            ax.set_xlabel('X (影像坐标系)')
+            ax.set_ylabel('Y (影像坐标系)')
 
         # 统计信息
         if water_gdf is not None and len(water_gdf) > 0:
@@ -217,32 +242,32 @@ class Visualizer:
         """
         fig, ax = plt.subplots(1, 1, figsize=(16, 12))
 
-        # 底图
+        # 底图：自动波段识别 + 统一影像 CRS extent（与矢量图层同坐标系）
         with rasterio.open(tif_path) as src:
-            rgb = np.stack([src.read(1), src.read(2), src.read(3)], axis=-1)
-        from PIL import Image
-        h, w = rgb.shape[:2]
-        if h * w > 10000000:
-            scale = np.sqrt(10000000 / (h * w))
-            new_h, new_w = int(h * scale), int(w * scale)
-            rgb = np.array(Image.fromarray(rgb.astype(np.uint8)).resize((new_w, new_h)))
-
-        ax.imshow(rgb)
+            rgb = _read_display_rgb(src)
+            bounds = src.bounds
+            src_crs = src.crs
+        extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+        ax.imshow(rgb, extent=extent, origin="upper")
 
         # 水域边界
-        if water_gdf is not None and len(water_gdf) > 0:
-            water_gdf.boundary.plot(ax=ax, color=COLORS['water'], linewidth=1,
-                                   alpha=0.6, label='水域边界')
+        water_plot = _align_gdf_to_crs(water_gdf, src_crs)
+        if water_plot is not None and len(water_plot) > 0:
+            water_plot.boundary.plot(ax=ax, color=COLORS['water'], linewidth=1,
+                                     alpha=0.6, label='水域边界')
 
         # 四乱检测框
-        if illegal_gdf is not None and len(illegal_gdf) > 0:
+        illegal_plot = _align_gdf_to_crs(illegal_gdf, src_crs)
+        if illegal_plot is not None and len(illegal_plot) > 0:
             for type_name, color in [('乱建', COLORS['乱建']), ('乱采', COLORS['乱采']),
                                       ('乱占', COLORS['乱占']), ('乱堆', COLORS['乱堆'])]:
-                subset = illegal_gdf[illegal_gdf['type'] == type_name]
+                subset = illegal_plot[illegal_plot['type'] == type_name]
                 if len(subset) > 0:
                     subset.boundary.plot(ax=ax, color=color, linewidth=2,
                                         label=type_name, linestyle='--')
 
+        ax.set_xlim(extent[0], extent[1])
+        ax.set_ylim(extent[2], extent[3])
         ax.legend(loc='upper right', fontsize=8, ncol=2)
         ax.set_title('四乱检测结果', fontsize=14, fontweight='bold')
 
@@ -280,33 +305,32 @@ class Visualizer:
         """
         fig, axes = plt.subplots(1, 3, figsize=(24, 8))
 
-        # 前期影像 + 前期水域
+        # 前期影像 + 前期水域（统一到影像 CRS 范围 extent）
         with rasterio.open(tif1_path) as src:
-            rgb1 = np.stack([src.read(1), src.read(2), src.read(3)], axis=-1)
-        from PIL import Image
-        h, w = rgb1.shape[:2]
-        if h * w > 10000000:
-            scale = np.sqrt(10000000 / (h * w))
-            new_h, new_w = int(h * scale), int(w * scale)
-            rgb1 = np.array(Image.fromarray(rgb1.astype(np.uint8)).resize((new_w, new_h)))
-
-        axes[0].imshow(rgb1)
-        if water_gdf1 is not None and len(water_gdf1) > 0:
-            water_gdf1.boundary.plot(ax=axes[0], color=COLORS['water'], linewidth=1, alpha=0.7)
+            rgb1 = _read_display_rgb(src)
+            b1 = src.bounds
+            crs1 = src.crs
+        extent1 = (b1.left, b1.right, b1.bottom, b1.top)
+        axes[0].imshow(rgb1, extent=extent1, origin="upper")
+        w1_plot = _align_gdf_to_crs(water_gdf1, crs1)
+        if w1_plot is not None and len(w1_plot) > 0:
+            w1_plot.boundary.plot(ax=axes[0], color=COLORS['water'], linewidth=1, alpha=0.7)
+        axes[0].set_xlim(extent1[0], extent1[1])
+        axes[0].set_ylim(extent1[2], extent1[3])
         axes[0].set_title('前期影像 + 水域边界', fontsize=11, fontweight='bold')
 
         # 后期影像 + 后期水域
         with rasterio.open(tif2_path) as src:
-            rgb2 = np.stack([src.read(1), src.read(2), src.read(3)], axis=-1)
-        h, w = rgb2.shape[:2]
-        if h * w > 10000000:
-            scale = np.sqrt(10000000 / (h * w))
-            new_h, new_w = int(h * scale), int(w * scale)
-            rgb2 = np.array(Image.fromarray(rgb2.astype(np.uint8)).resize((new_w, new_h)))
-
-        axes[1].imshow(rgb2)
-        if water_gdf2 is not None and len(water_gdf2) > 0:
-            water_gdf2.boundary.plot(ax=axes[1], color=COLORS['water'], linewidth=1, alpha=0.7)
+            rgb2 = _read_display_rgb(src)
+            b2 = src.bounds
+            crs2 = src.crs
+        extent2 = (b2.left, b2.right, b2.bottom, b2.top)
+        axes[1].imshow(rgb2, extent=extent2, origin="upper")
+        w2_plot = _align_gdf_to_crs(water_gdf2, crs2)
+        if w2_plot is not None and len(w2_plot) > 0:
+            w2_plot.boundary.plot(ax=axes[1], color=COLORS['water'], linewidth=1, alpha=0.7)
+        axes[1].set_xlim(extent2[0], extent2[1])
+        axes[1].set_ylim(extent2[2], extent2[3])
         axes[1].set_title('后期影像 + 水域边界', fontsize=11, fontweight='bold')
 
         # 变化图斑
@@ -315,10 +339,18 @@ class Visualizer:
         change_colors = {
             'water_gain': COLORS['water_gain'],
             'water_loss': COLORS['water_loss'],
+            'encroachment_water': COLORS['water_loss'],
+            'shoreline_retreat_alert': COLORS['change'],
+            'water_seasonal': '#94a3b8',
+            'unknown_buffer_change': COLORS['change'],
             'construction_new': COLORS['乱建'],
             'mining_new': COLORS['乱采'],
             'occupation_new': COLORS['乱占'],
             'piling_new': COLORS['乱堆'],
+            'construction_expanded': COLORS['乱建'],
+            'mining_expanded': COLORS['乱采'],
+            'occupation_expanded': COLORS['乱占'],
+            'piling_expanded': COLORS['乱堆'],
         }
 
         if change_gdf is not None and len(change_gdf) > 0:
@@ -333,7 +365,6 @@ class Visualizer:
                       if len(change_gdf[change_gdf['change_code'] == k]) > 0]
             axes[2].legend(handles=patches, fontsize=7, loc='upper right')
 
-            ax2 = axes[2].twinx()
             axes[2].set_title('变化图斑分布', fontsize=11, fontweight='bold')
 
             stats_text = f"变化图斑总数: {len(change_gdf)}"
@@ -342,7 +373,7 @@ class Visualizer:
                         bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
 
         axes[2].set_aspect('equal')
-        axes[2].set_xlabel('X (m)')
+        axes[2].set_xlabel('X (变化图斑坐标系)')
 
         plt.tight_layout()
         path = os.path.join(self.output_dir, output_name)
@@ -482,21 +513,29 @@ class Visualizer:
         """
         from PIL import Image, ImageDraw, ImageFont
 
-        # 读取原图RGB（若含 Alpha 通道则把无效斜边渲染为深海背景色，与暗色工作台自然融合）
+        # 读取原图RGB（按波段自动识别；若含 Alpha 通道则把无效斜边渲染为深海背景色）
         with rasterio.open(tif_path) as src:
             h, w = src.height, src.width
             scale = min(max_size / max(h, w), 1.0)
             new_h, new_w = max(1, int(h * scale)), max(1, int(w * scale))
+            from src.detection.geo_transform import _detect_band_types
+            det_bands = _detect_band_types(src)
+            r_b = det_bands.get("red") or 1
+            g_b = det_bands.get("green") or min(2, src.count)
+            b_b = det_bands.get("blue") or min(3, src.count)
             rgb = np.stack(
-                [src.read(i, out_shape=(new_h, new_w)) for i in (1, 2, 3)], axis=-1
+                [src.read(i, out_shape=(new_h, new_w)) for i in (r_b, g_b, b_b)], axis=-1
             )
             if rgb.dtype != np.uint8:
                 rf = rgb.astype(np.float32)
                 lo, hi = np.percentile(rf[rf > 0], [2, 98]) if np.any(rf > 0) else (0.0, 1.0)
                 rgb = (np.clip((rf - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8)
-            if src.count >= 4 and str(src.colorinterp[3]).endswith('alpha'):
-                alpha_ch = src.read(4, out_shape=(new_h, new_w))
+            alpha_idx = det_bands.get("alpha")
+            if alpha_idx is not None:
+                alpha_ch = src.read(alpha_idx, out_shape=(new_h, new_w))
                 rgb[alpha_ch < 128] = (11, 18, 32)
+            transform = src.transform
+            src_crs = src.crs
             h, w = new_h, new_w
 
         # 创建叠加层
@@ -504,9 +543,8 @@ class Visualizer:
         draw = ImageDraw.Draw(overlay)
 
         # --- 水域边界线 (只画轮廓，不填充) ---
+        water_gdf = _align_gdf_to_crs(water_gdf, src_crs)
         if show_water and water_gdf is not None and len(water_gdf) > 0:
-            with rasterio.open(tif_path) as src:
-                transform = src.transform
 
             # 水域类型→颜色 (高饱和度，在深色原图上醒目)
             color_map = {
@@ -545,6 +583,7 @@ class Visualizer:
                                       fill=color, width=3)
 
         # --- 四乱检测框 ---
+        illegal_gdf = _align_gdf_to_crs(illegal_gdf, src_crs)
         if show_illegal and illegal_gdf is not None and len(illegal_gdf) > 0:
             type_colors = {'乱建': '#ff4444', '乱采': '#ff8800', '乱占': '#ffdd00', '乱堆': '#884400'}
             try:
@@ -560,10 +599,8 @@ class Visualizer:
 
                 if geom.geom_type == 'Polygon':
                     bounds = geom.bounds
-                    with rasterio.open(tif_path) as src:
-                        tr = src.transform
-                    x1, y1 = self._geo_to_pixel_xy(bounds[0], bounds[3], tr, scale)
-                    x2, y2 = self._geo_to_pixel_xy(bounds[2], bounds[1], tr, scale)
+                    x1, y1 = self._geo_to_pixel_xy(bounds[0], bounds[3], transform, scale)
+                    x2, y2 = self._geo_to_pixel_xy(bounds[2], bounds[1], transform, scale)
 
                     # 粗边框
                     draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
@@ -598,29 +635,45 @@ class Visualizer:
         os.makedirs(snap_dir, exist_ok=True)
         saved: Dict[int, str] = {}
 
-        def _read_crop(src, bounds_crs, out_size=320):
+        def _read_crop(src, bounds_crs, rgb_bands, out_size=320):
             minx, miny, maxx, maxy = bounds_crs
             win = from_bounds(minx, miny, maxx, maxy, src.transform)
             win = win.intersection(Window(0, 0, src.width, src.height))
             if win.width < 2 or win.height < 2:
                 return np.zeros((out_size, out_size, 3), dtype=np.uint8), None
             rgb = np.stack(
-                [src.read(b, window=win, out_shape=(out_size, out_size)) for b in (1, 2, 3)],
+                [src.read(b, window=win, out_shape=(out_size, out_size)) for b in rgb_bands],
                 axis=-1,
             )
-            if rgb.dtype != np.uint8:
-                rf = rgb.astype(np.float32)
-                lo, hi = np.percentile(rf[rf > 0], [2, 98]) if np.any(rf > 0) else (0.0, 1.0)
-                rgb = (np.clip((rf - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8)
+            rgb = _stretch_rgb(rgb)
             wt = src.window_transform(win)
             sx = out_size / max(win.width, 1e-6)
             sy = out_size / max(win.height, 1e-6)
             return rgb, (wt, sx, sy)
 
+        def _min_pad(src):
+            # 最小外扩：投影坐标系为 30m；EPSG:4326 换算为约 30m 对应的度，避免 30° 外扩吞掉整景
+            if src.crs is not None and src.crs.is_geographic:
+                return 30.0 / 111320.0
+            return 30.0
+
+        def _rgb_bands(src):
+            from src.detection.geo_transform import _detect_band_types
+            det = _detect_band_types(src)
+            return (
+                det.get("red") or 1,
+                det.get("green") or min(2, src.count),
+                det.get("blue") or min(3, src.count),
+            )
+
         try:
             with rasterio.open(tif1_path) as src1, rasterio.open(tif2_path) as src2:
-                gdf1 = change_gdf.to_crs(src1.crs) if (change_gdf.crs is not None and src1.crs is not None and change_gdf.crs != src1.crs) else change_gdf
-                gdf2 = change_gdf.to_crs(src2.crs) if (change_gdf.crs is not None and src2.crs is not None and change_gdf.crs != src2.crs) else change_gdf
+                gdf1 = _align_gdf_to_crs(change_gdf, src1.crs)
+                gdf2 = _align_gdf_to_crs(change_gdf, src2.crs)
+                rgb_bands1 = _rgb_bands(src1)
+                rgb_bands2 = _rgb_bands(src2)
+                min_pad1 = _min_pad(src1)
+                min_pad2 = _min_pad(src2)
 
                 for pos in range(min(len(change_gdf), max_crops)):
                     row = change_gdf.iloc[pos]
@@ -632,17 +685,17 @@ class Visualizer:
 
                     # 外扩 1.8 倍视野框
                     b1 = g1.bounds
-                    dx1 = max((b1[2] - b1[0]) * 0.6, 30.0)
-                    dy1 = max((b1[3] - b1[1]) * 0.6, 30.0)
+                    dx1 = max((b1[2] - b1[0]) * 0.6, min_pad1)
+                    dy1 = max((b1[3] - b1[1]) * 0.6, min_pad1)
                     pad_b1 = (b1[0] - dx1, b1[1] - dy1, b1[2] + dx1, b1[3] + dy1)
 
                     b2 = g2.bounds
-                    dx2 = max((b2[2] - b2[0]) * 0.6, 30.0)
-                    dy2 = max((b2[3] - b2[1]) * 0.6, 30.0)
+                    dx2 = max((b2[2] - b2[0]) * 0.6, min_pad2)
+                    dy2 = max((b2[3] - b2[1]) * 0.6, min_pad2)
                     pad_b2 = (b2[0] - dx2, b2[1] - dy2, b2[2] + dx2, b2[3] + dy2)
 
-                    img1, meta1 = _read_crop(src1, pad_b1)
-                    img2, meta2 = _read_crop(src2, pad_b2)
+                    img1, meta1 = _read_crop(src1, pad_b1, rgb_bands1)
+                    img2, meta2 = _read_crop(src2, pad_b2, rgb_bands2)
 
                     fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.8), dpi=130)
                     for ax, img, meta, g_cur, title_lbl, edge_c in [

@@ -64,3 +64,14 @@ python run.py compare t1.tif t2.tif --label1 2022年 --label2 2025年
 # 批量处理
 python run.py batch data/input/ -o data/output/batch/
 ```
+
+## 许可证与商用合规
+
+**用途决定（2026-12-21）：本系统用于商用或对外部署。** 因此遵循以下许可证原则：
+
+1. 默认发布路径中的模型、代码、训练/微调数据必须可商用（MIT / Apache-2.0 / BSD / CC-BY 等），并在 `models/model_manifest.json` 许可证登记表中记录来源与许可证。
+2. 原有 `SegFormer-LoveDA`（非商用）与 `YOLOv8/ultralytics`（AGPL-3.0，含 `models/best.pt`）**不删除**，保留为 legacy 基线，但标注“非商用/需授权”，商用构建不得依赖；配置中的默认切换待 CTO 结合 RESEARCH 清单落地（商用默认替代：可商用权重的 U-Net/DeepLabV3+（SMP + 可商用预训练），四乱检测采用 Apache/BSD 许可检测框架如 torchvision/MMDetection/RT-DETR Apache 实现）。
+3. 购买 Ultralytics 商业授权属付费操作，须另行征得用户同意，当前不考虑。
+4. 非商用数据集（LoveDA / GID / LEVIR-CD / SECOND 等）不得用于训练商用模型；评测集优先选用可商用许可数据 + 自标样本。
+
+当前阶段状态：已在 `models/model_manifest.json`、`configs/config.yaml` 与本文件中登记上述许可证信息；现有 CLI/Web 的 legacy 路径保留兼容，默认插件切换与新的可商用模型接入将在后续 Commit 按 CTO 方案实施。

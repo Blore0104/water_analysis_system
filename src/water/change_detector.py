@@ -7,7 +7,7 @@
 3. 使用匈牙利算法 (IoU 优先 + 中心距兜底) 实现四乱目标一对一最优双期追踪（新增/扩大/缩小/持续/消除）
 4. 修复 piling (乱堆) 键名映射断链，补全全部四乱变化类型的中文名称
 5. 三源交叉智能研判（水域变化 × 岸线断面位移 × 四乱变化 + 可选 TinyCD 兜底）：
-   - 识别“违法侵占水域/围垦填河”（高危）
+   - 识别“疑似侵占水域线索/疑似围垦填河线索”（高危提示）
    - 识别“涉水新增/扩建四乱”（高危）
    - 区分“季节性水位涨落”（低危提示），大幅降低水利巡查误报
 """
@@ -27,7 +27,7 @@ logger = logging.getLogger("WaterAnalysis")
 
 # 完整变化类型编码 -> 中文名称映射
 CHANGE_TYPES: Dict[str, str] = {
-    "encroachment_water": "违法侵占水域",
+    "encroachment_water": "疑似侵占水域线索",
     "shoreline_retreat_alert": "岸线异常内缩",
     "water_loss": "水域缩减",
     "water_gain": "水域扩张",
@@ -531,7 +531,7 @@ class ChangeDetector:
                         hit_illegals.append((idx_il, il))
 
                 if hit_illegals:
-                    # 交叉命中 -> 升级为高危「违法侵占水域」
+                    # 交叉命中 -> 升级为高危「疑似侵占水域线索」
                     types_str = "/".join(sorted({il.siluan_type for _, il in hit_illegals}))
                     il_area_total = sum(il.area_m2 for _, il in hit_illegals)
                     merged_geom = unary_union([wch.geometry] + [il.geometry for _, il in hit_illegals])
@@ -547,13 +547,13 @@ class ChangeDetector:
                             geometry=merged_geom,
                             area_m2=wch.area_m2,
                             description=(
-                                f"【高危·违法侵占水域】原{wch.water_name or '河湖'}水面缩减 {wch.area_m2/666.67:.2f} 亩{shift_note}，"
-                                f"该处后期检出{types_str}目标（占地 {il_area_total/666.67:.2f} 亩），疑似违法填河/围垦侵占，请优先外业核查。"
+                                f"【高危·疑似侵占水域线索】原{wch.water_name or '河湖'}水面缩减 {wch.area_m2/666.67:.2f} 亩{shift_note}，"
+                                f"该处后期检出{types_str}目标（占地 {il_area_total/666.67:.2f} 亩），疑似填河/围垦侵占线索，请优先外业核查。"
                             ),
                             period1_area=wch.area_m2,
                             period2_area=0.0,
                             siluan_type=types_str,
-                            change_status="侵占水域",
+                            change_status="疑似侵占水域",
                             risk_level="高危",
                             water_name=wch.water_name,
                             water_relation="水域内",
@@ -581,7 +581,7 @@ class ChangeDetector:
                         shift_note = f"，岸线内缩约 {abs(shift_m):.1f}m" if shift_m is not None and shift_m < 0 else ""
                         wch.description = (
                             f"【中危·岸线异常内缩】{wch.water_name or '河湖'}局部水面呈块状缩减 {wch.area_m2/666.67:.2f} 亩"
-                            f"{shift_note}，疑似未识别填埋或侵占，建议人工复核。"
+                            f"{shift_note}，疑似未识别填埋或侵占线索，建议人工复核。"
                         )
                     else:
                         wch.change_type = "water_seasonal"
@@ -605,7 +605,7 @@ class ChangeDetector:
                 )
                 fused_changes.append(wch)
 
-        # 加入未被合并到侵占水域里的独立四乱变化图斑
+        # 加入未被合并到疑似侵占水域线索里的独立四乱变化图斑
         active_set = {id(active_illegal[i]) for i in consumed_illegal_ids}
         for il in illegal_changes:
             if id(il) in active_set:

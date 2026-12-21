@@ -63,6 +63,7 @@ class BatchProcessor:
                     output_dir=os.path.join(self.output_dir, f"batch_{i + 1:03d}"),
                     ndwi_threshold=self.ndwi_threshold,
                     use_otsu=self.use_otsu,
+                    water_method=self.water_method,
                     illegal_detector=shared_detector,
                 )
                 result = analyzer.analyze_single_image(img_path, visualize=False)

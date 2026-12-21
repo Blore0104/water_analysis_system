@@ -15,8 +15,12 @@ Pillow>=10.0.0
 PyYAML>=6.0.0
 matplotlib>=3.9.0
 openpyxl>=3.1.0
-streamlit>=1.38.0
+streamlit>=1.61.0
 folium>=0.17.0
 streamlit-folium>=0.22.0
+# 河道中心线骨架图直径计算 (water_extractor.py)
+networkx>=3.2
 # 可选：纯 RGB 高分遥感深度水体语义分割 (SegFormer)
 transformers>=4.45.0
+# 单元测试
+pytest>=8.0.0

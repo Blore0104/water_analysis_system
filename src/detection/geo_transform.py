@@ -339,7 +339,11 @@ class GeoTransformer:
         # 保拓扑岸线平滑：消除栅格转矢量的像素阶梯锯齿感
         if len(gdf) > 0:
             try:
-                tol = max(abs(use_transform.a) * 1.2, 1.0)
+                # 容差必须与 CRS 单位一致：EPSG:4326 下 1.0 表示约 111km，会抹平整个图斑
+                px = max(abs(use_transform.a), abs(use_transform.e), 1e-12)
+                tol = px * 1.2
+                if self.crs is not None and not self.crs.is_geographic:
+                    tol = max(tol, 1.0)
                 smoothed = []
                 for g in gdf.geometry:
                     try:

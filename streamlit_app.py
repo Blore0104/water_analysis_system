@@ -327,7 +327,7 @@ with st.sidebar:
         "四乱检测模型权重",
         options=_avail_models,
         index=0,
-        help="默认 models/best.pt 为 result28_v8s_pass3（Precision=92.8%）",
+        help="默认 models/best.pt 为 result28_v8s_pass3（训练集自报指标，非独立评测）；权重为 Ultralytics YOLOv8（AGPL-3.0），仅作 legacy 基线，商用/对外部署不得依赖",
     )
 
     water_method = st.selectbox(
@@ -481,7 +481,10 @@ with tab1:
                     st.write("4/4 生成可视化叠加图与 GeoPackage / Excel / HTML 交付成果...")
                     viz = Visualizer(output_dir)
                     overlay_img = viz.create_overlay_image(
-                        tif_path, water_gdf_classified, illegal_gdf, max_size=1400
+                        tif_path,
+                        water_gdf=water_gdf_classified,
+                        illegal_gdf=illegal_gdf,
+                        max_size=1400,
                     )
                     overlay_path = os.path.join(output_dir, "overlay_preview.png")
                     if overlay_img is not None:
