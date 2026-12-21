@@ -42,6 +42,8 @@ class RegistrationConfig:
     max_rotation_deg: float = 2.0
     scale_bounds: Tuple[float, float] = (0.98, 1.02)
     fallback_confidence_penalty: float = 0.35
+    phase_corr_min_response: float = 0.10
+    ndvi_land_keep_ratio: float = 0.15
 
 
 @dataclass
@@ -313,6 +315,21 @@ class FeatureRegistrator(SpatialRegistrator):
                 if best is None or res["inlier_count"] > best["inlier_count"]:
                     best = res
 
+        # 特征匹配内点不足（跨季辐射差异/纹理弱）时，用 Hanning 窗相位相关估计刚体平移
+        if best is None or (not best["pass_gates"] and int(best.get("inlier_count", 0)) < cfg.min_inliers):
+            try:
+                phase_res = self._phase_correlate(
+                    gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m, ref_w, ref_h
+                )
+            except Exception as e:
+                warnings.append(f"相位相关配准异常：{e}")
+                phase_res = None
+            if phase_res is not None:
+                if phase_res["pass_gates"]:
+                    best = phase_res
+                elif best is None:
+                    best = phase_res
+
         def _fail(reason_list, measured=None):
             msg = "配准门禁未通过，已安全回退 grid_only"
             if reason_list:
@@ -352,41 +369,63 @@ class FeatureRegistrator(SpatialRegistrator):
 
         # 通过门禁：应用 4 自由度变换并覆写对齐文件
         M_full = best["M_full"]
-        # OpenCV warpAffine 默认把矩阵视为 src→dst 的正向变换（内部求逆取源坐标）；
-        # M_full 映射 target 网格坐标 → ref 网格坐标，因此直接传入 M_full。
-        self._warp_aligned(
-            out_aligned_tif,
-            M_full,
-            ref_w,
-            ref_h,
-            ref_profile,
-            target_profile=target_adapter.get_band_profile(),
-            tgt_dtype=str(target_adapter._src.dtypes[0]),
-            tgt_nodata=target_adapter.nodata,
+        cx, cy = ref_w / 2.0, ref_h / 2.0
+        center_trans = M_full @ np.array([cx, cy, 1.0])
+        shift_px_x = float(center_trans[0] - cx)
+        shift_px_y = float(center_trans[1] - cy)
+        rot_deg = abs(math.degrees(math.atan2(M_full[1, 0], M_full[0, 0])))
+        scale_est = math.hypot(M_full[0, 0], M_full[1, 0])
+        tiny_transform = (
+            abs(shift_px_x) < 0.15
+            and abs(shift_px_y) < 0.15
+            and rot_deg < 0.01
+            and abs(scale_est - 1.0) < 5e-4
         )
-        # 重采样 valid_mask（最近邻）并重算公共 AOI
-        valid_path = base.aligned_valid_mask_path
-        with rasterio.open(valid_path) as vsrc:
-            old_valid = vsrc.read(1)
-        new_valid = cv2.warpAffine(
-            old_valid.astype(np.uint8),
-            M_full,
-            (ref_w, ref_h),
-            flags=cv2.INTER_NEAREST,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0,
-        )
-        _write_single_band_mask(valid_path, new_valid, ref_transform, ref_crs)
-        ref_valid, _ = ref_adapter.get_cloud_and_valid_mask()
-        common_wkt = _common_aoi_wkt(ref_valid, ref_transform, ref_crs, new_valid, ref_transform)
+        if tiny_transform:
+            # 位移极小且无旋转/缩放：免重采样，避免不必要插值模糊
+            warnings.append("估计位移极小(<0.15px)且无旋转缩放，免重采样")
+            valid_path = base.aligned_valid_mask_path
+            new_valid = None
+        else:
+            # OpenCV warpAffine 默认把矩阵视为 src→dst 的正向变换（内部求逆取源坐标）；
+            # M_full 映射 target 网格坐标 → ref 网格坐标，因此直接传入 M_full。
+            self._warp_aligned(
+                out_aligned_tif,
+                M_full,
+                ref_w,
+                ref_h,
+                ref_profile,
+                target_profile=target_adapter.get_band_profile(),
+                tgt_dtype=str(target_adapter._src.dtypes[0]),
+                tgt_nodata=target_adapter.nodata,
+            )
+            # 重采样 valid_mask（最近邻）并重算公共 AOI
+            valid_path = base.aligned_valid_mask_path
+            with rasterio.open(valid_path) as vsrc:
+                old_valid = vsrc.read(1)
+            new_valid = cv2.warpAffine(
+                old_valid.astype(np.uint8),
+                M_full,
+                (ref_w, ref_h),
+                flags=cv2.INTER_NEAREST,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+            _write_single_band_mask(valid_path, new_valid, ref_transform, ref_crs)
+        if new_valid is None:
+            common_wkt = base.common_aoi_wkt
+        else:
+            ref_valid, _ = ref_adapter.get_cloud_and_valid_mask()
+            common_wkt = _common_aoi_wkt(ref_valid, ref_transform, ref_crs, new_valid, ref_transform)
 
+        rmse_val = best.get("rmse_full")
         return RegistrationResult(
             ref_image_id=base.ref_image_id,
             target_image_id=base.target_image_id,
             aligned_target_path=str(out_aligned_tif),
             reg_method=best["method"],
             reg_status="aligned_subpixel",
-            reg_rmse_px=round(float(best["rmse_full"]), 4),
+            reg_rmse_px=round(float(rmse_val), 4) if rmse_val is not None else None,
             reg_shift_x_m=round(float(best["shift_x_m"]), 3),
             reg_shift_y_m=round(float(best["shift_y_m"]), 3),
             inlier_count=int(best["inlier_count"]),
@@ -402,10 +441,16 @@ class FeatureRegistrator(SpatialRegistrator):
         profile = adapter.get_band_profile()
         rgb = adapter.read_display_rgb(out_shape=(work_h, work_w))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        # 跨季节辐射差异下用 CLAHE 增强局部对比度，稳定地物边缘/纹理
+        try:
+            gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+        except Exception:
+            pass
         valid, _ = adapter.get_cloud_and_valid_mask(out_shape=(work_h, work_w))
         mask = valid.astype(bool).copy()
         if cfg.exclude_water_cloud_veg:
             water = np.zeros_like(mask)
+            ndvi_veg = None
             try:
                 if profile.supports_mndwi:
                     refl = adapter.read_reflectance((profile.green, profile.swir1), out_shape=(work_h, work_w))
@@ -427,12 +472,77 @@ class FeatureRegistrator(SpatialRegistrator):
                     refl = adapter.read_reflectance((profile.red, profile.nir), out_shape=(work_h, work_w))
                     r, n = refl[0], refl[1]
                     ndvi = (n - r) / (n + r + 1e-6)
-                    mask &= ~(ndvi > cfg.ndvi_exclude_threshold)
+                    ndvi_veg = np.nan_to_num(ndvi > cfg.ndvi_exclude_threshold, nan=False)
             except Exception:
                 pass
             water = np.nan_to_num(water, nan=False)
-            mask &= ~water
+            land_mask = mask & ~water
+            if ndvi_veg is not None:
+                total_land = int(land_mask.sum())
+                land_keep = land_mask & ~ndvi_veg
+                if total_land > 0 and int(land_keep.sum()) < cfg.ndvi_land_keep_ratio * total_land:
+                    # 高 NDVI 掩膜排除了 >85% 陆域（跨季植被茂盛场景）→ 放宽阈值保留稳定地物边缘
+                    pass
+                else:
+                    land_mask = land_keep
+            mask = land_mask
         return gray, mask.astype(np.uint8) * 255
+
+    def _phase_correlate(self, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m,
+                         ref_w: int, ref_h: int):
+        """Hanning 窗相位相关估计刚体平移（特征内点不足时的增强兜底）。"""
+        h, w = gray_r.shape[:2]
+        if h < 16 or w < 16:
+            return None
+
+        def _prep(gray, mask):
+            m = mask > 0
+            if not m.any():
+                return None
+            g = gray.astype(np.float32)
+            vals = g[m]
+            if float(np.std(vals)) < 1.0:
+                return None  # 无纹理/常量区域
+            g = g - float(np.mean(vals))
+            g[~m] = 0.0
+            return g
+
+        a = _prep(gray_r, mask_r)
+        b = _prep(gray_t, mask_t)
+        if a is None or b is None:
+            return None
+        try:
+            win = cv2.createHanningWindow((w, h), cv2.CV_32F)
+            (dx, dy), response = cv2.phaseCorrelate(a, b, win)
+        except Exception:
+            return None
+        if not (np.isfinite(dx) and np.isfinite(dy) and np.isfinite(response)):
+            return None
+        # phaseCorrelate(ref, target) 返回 target 相对 ref 的位移；对齐变换取反
+        M_full = np.array(
+            [[1.0, 0.0, -float(dx) * sx], [0.0, 1.0, -float(dy) * sy]],
+            dtype=np.float64,
+        )
+        shift_x_m = -float(dx) * sx * gsd_m
+        shift_y_m = -float(dy) * sy * gsd_m
+        shift_m = math.hypot(shift_x_m, shift_y_m)
+        reasons = []
+        if float(response) < float(cfg.phase_corr_min_response):
+            reasons.append(f"相位相关响应不足({response:.3f}<{cfg.phase_corr_min_response})")
+        if shift_m > cfg.max_shift_m:
+            reasons.append(f"平移超限({shift_m:.1f}m>{cfg.max_shift_m}m)")
+        return {
+            "method": "phase_correlation",
+            "pass_gates": len(reasons) == 0,
+            "gate_reasons": reasons,
+            "inlier_count": 0,
+            "inlier_ratio": 0.0,
+            "rmse_full": None,
+            "shift_x_m": shift_x_m,
+            "shift_y_m": shift_y_m,
+            "M_full": M_full,
+            "phase_response": float(response),
+        }
 
     def _detect_and_estimate(self, name, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m,
                              ref_w: int, ref_h: int):
@@ -468,7 +578,7 @@ class FeatureRegistrator(SpatialRegistrator):
         pts_r = np.float32([kp_r[m.trainIdx].pt for m in good])
         try:
             # 门限按全分辨率像素定义，换算到工作尺度需除以降采样比 max(sx, sy)
-            ransac_thresh_work = float(cfg.ransac_reproj_px) / max(sx, sy, 1.0)
+            ransac_thresh_work = max(0.5, float(cfg.ransac_reproj_px) / max(sx, sy, 1.0))
             M, inliers = cv2.estimateAffinePartial2D(
                 pts_t, pts_r, method=cv2.RANSAC, ransacReprojThreshold=ransac_thresh_work
             )

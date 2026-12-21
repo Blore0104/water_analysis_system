@@ -22,23 +22,39 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from src.utils.config import Config
 from src.utils.logger import logger
-from src.water.water_analyzer import WaterAnalyzer
-from src.detection.batch import BatchProcessor
+
+_PLUGIN_ALIASES = (
+    "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg",
+)
+
+
+def _resolve_plugin(args) -> str:
+    plugin = getattr(args, "water_plugin", "auto") or "auto"
+    if plugin == "auto" and getattr(args, "water_method", "auto") in _PLUGIN_ALIASES:
+        plugin = args.water_method
+    return plugin
+
+
+def _ensure_legacy_allowed(args) -> None:
+    """旧版 legacy 路径仅在显式 --legacy 且非 commercial_compliant 策略下允许。"""
+    from src.engines.registry import get_license_policy
+
+    policy = getattr(args, "license_policy", None) or get_license_policy()
+    if policy == "commercial_compliant":
+        raise SystemExit(
+            "当前 license_policy=commercial_compliant：默认禁止旧版 legacy 路径"
+            "（不加载 models/best.pt / ultralytics）。如需离线对照，请显式设置非商用策略。"
+        )
 
 
 def cmd_single(args):
-    """单期影像分析（默认 legacy 兼容路径；--export-eval-bundle/--water-plugin 或
-    --license-policy 触发商用合规新流水线，零 ultralytics 导入）。"""
-    plugin = getattr(args, "water_plugin", "auto") or "auto"
-    bundle = getattr(args, "export_eval_bundle", None)
-    policy = getattr(args, "license_policy", None)
-    if bundle or plugin != "auto" or policy or getattr(args, "admin_vector", None):
+    """单期影像分析（默认走商用合规新流水线 run_commercial_single；旧版仅 --legacy）。"""
+    if not getattr(args, "legacy", False):
         from src.services.pipelines.water_pipeline import run_commercial_single
 
-        if plugin == "auto" and getattr(args, "water_method", "auto") in (
-            "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg"
-        ):
-            plugin = args.water_method
+        plugin = _resolve_plugin(args)
+        bundle = getattr(args, "export_eval_bundle", None)
+        policy = getattr(args, "license_policy", None)
         out_dir = args.output
         if bundle and (not out_dir or out_dir == "data/output"):
             out_dir = bundle
@@ -62,6 +78,9 @@ def cmd_single(args):
         if bundle:
             print(f"评测产物包: {bundle}")
         return res
+
+    _ensure_legacy_allowed(args)
+    from src.water.water_analyzer import WaterAnalyzer
 
     analyzer = WaterAnalyzer(
         model_path=args.model,
@@ -88,24 +107,11 @@ def _split_times(times_arg):
 
 
 def cmd_compare(args):
-    """两期影像对比：默认 legacy 兼容路径；提供 --export-eval-bundle/--admin-vector/
-    --scope-vector/--buffer-m/--water-plugin/--license-policy 等参数时走商用合规新多期流水线。"""
-    commercial = bool(
-        getattr(args, "export_eval_bundle", None)
-        or getattr(args, "admin_vector", None)
-        or getattr(args, "scope_vector", None)
-        or getattr(args, "buffer_m", None) is not None
-        or getattr(args, "water_plugin", "auto") != "auto"
-        or getattr(args, "license_policy", None)
-    )
-    if commercial:
+    """两期影像对比：默认走商用合规新多期流水线 run_multi_period；旧版仅 --legacy。"""
+    if not getattr(args, "legacy", False):
         from src.services.pipelines.multi_pipeline import run_multi_period
 
-        plugin = getattr(args, "water_plugin", "auto") or "auto"
-        if plugin == "auto" and getattr(args, "water_method", "auto") in (
-            "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg"
-        ):
-            plugin = args.water_method
+        plugin = _resolve_plugin(args)
         bundle = getattr(args, "export_eval_bundle", None)
         out_dir = args.output
         if bundle and (not out_dir or out_dir == "data/output"):
@@ -131,6 +137,9 @@ def cmd_compare(args):
         print(f"多期商用合规分析完成: 变化图斑 {len(res.get('changes_gdf', []))} 个, "
               f"疑似四乱 {res.get('four_issue_count', 0)} 个, 输出目录: {out_dir}")
         return res
+
+    _ensure_legacy_allowed(args)
+    from src.water.water_analyzer import WaterAnalyzer
 
     analyzer = WaterAnalyzer(
         model_path=args.model,
@@ -194,7 +203,41 @@ def cmd_series(args):
 
 
 def cmd_batch(args):
-    """批量处理"""
+    """批量单期处理：默认走商用合规新流水线（零 ultralytics 导入）；旧版仅 --legacy。"""
+    if not getattr(args, "legacy", False):
+        from pathlib import Path
+
+        from src.services.pipelines.water_pipeline import run_commercial_single
+
+        plugin = _resolve_plugin(args)
+        root = Path(args.input_dir)
+        if not root.exists():
+            raise SystemExit(f"输入目录不存在: {args.input_dir}")
+        images = sorted(
+            p for p in root.iterdir()
+            if p.is_file() and p.suffix.lower() in (".tif", ".tiff")
+        )
+        os.makedirs(args.output, exist_ok=True)
+        results = []
+        for p in images:
+            try:
+                r = run_commercial_single(
+                    str(p),
+                    output_dir=os.path.join(args.output, p.stem),
+                    plugin_name=plugin,
+                    license_policy=getattr(args, "license_policy", None),
+                )
+                results.append({"image": str(p), "status": "ok",
+                                "stats": r.get("stats", {}), "plugin": r.get("plugin_name")})
+            except Exception as e:
+                results.append({"image": str(p), "status": f"failed: {e}"})
+        print(f"\n批量处理完成! 共 {len(results)} 个影像（商用合规新编排器）")
+        print(f"结果输出到: {args.output}")
+        return results
+
+    _ensure_legacy_allowed(args)
+    from src.detection.batch import BatchProcessor
+
     processor = BatchProcessor(
         model_path=args.model,
         output_dir=args.output,
@@ -205,6 +248,7 @@ def cmd_batch(args):
     results = processor.process_directory(args.input_dir)
     print(f"\n批量处理完成! 共 {len(results)} 个影像")
     print(f"结果输出到: {args.output}")
+    return results
 
 
 def cmd_web(args):
@@ -262,6 +306,8 @@ def main():
                           help="许可证策略 (默认读取 configs/algorithms.yaml: commercial_compliant)")
     p_single.add_argument("--admin-vector", default=None, help="可选：外部行政区划矢量路径（如 geoBoundaries China ADM3 GeoJSON）")
     p_single.add_argument("--admin-source-label", default=None, help="行政区矢量来源/版本/许可标注")
+    p_single.add_argument("--legacy", action="store_true",
+                          help="显式启用旧版 legacy 路径（非 commercial_compliant 策略下可用；会加载 YOLO 权重）")
     p_single.set_defaults(func=cmd_single)
 
     # ---- compare ----
@@ -291,6 +337,8 @@ def main():
     p_compare.add_argument("--times", default=None, help="逗号分隔的影像采集时间（按顺序补填）")
     p_compare.add_argument("--dataset-name", default=None, help="测试数据集名称（写入 run_manifest）")
     p_compare.add_argument("--dataset-license", default=None, help="测试数据集许可证（写入 run_manifest）")
+    p_compare.add_argument("--legacy", action="store_true",
+                           help="显式启用旧版 legacy 路径（非 commercial_compliant 策略下可用）")
     p_compare.set_defaults(func=cmd_compare)
 
     # ---- series ----
@@ -319,6 +367,11 @@ def main():
     p_batch.add_argument("--water-method", default="auto", help="水体提取引擎")
     p_batch.add_argument("--ndwi-threshold", type=float, default=0.0, help="NDWI阈值")
     p_batch.add_argument("--otsu", action="store_true", help="使用Otsu自动阈值")
+    p_batch.add_argument("--water-plugin", default="auto",
+                         help="商用合规插件名 (auto/ms_phys_gmm/ms_phys_otsu/smp_rgb_water/rgb_phys_morph)")
+    p_batch.add_argument("--license-policy", default=None, help="许可证策略（默认 commercial_compliant）")
+    p_batch.add_argument("--legacy", action="store_true",
+                         help="显式启用旧版 legacy BatchProcessor（非 commercial_compliant 策略下可用）")
     p_batch.set_defaults(func=cmd_batch)
 
     # ---- web ----

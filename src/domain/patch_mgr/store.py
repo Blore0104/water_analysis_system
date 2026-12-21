@@ -15,19 +15,21 @@ from shapely import wkt as shapely_wkt
 
 from src.domain.water_metrics.schema import CHANGE_STANDARD_FIELDS
 
-REVIEW_STATUS_CODES = ["pending_review", "confirmed_clue", "excluded_natural", "false_positive"]
+REVIEW_STATUS_CODES = ["pending_review", "confirmed_clue", "excluded_natural", "false_positive", "rectified"]
 CODE_TO_CN = {
     "pending_review": "待核查",
     "confirmed_clue": "疑似确认",
     "excluded_natural": "自然波动",
     "false_positive": "误报排除",
+    "rectified": "已整改",
 }
 CN_TO_CODE = {v: k for k, v in CODE_TO_CN.items()}
 ALLOWED_TRANSITIONS = {
-    "pending_review": {"confirmed_clue", "excluded_natural", "false_positive"},
-    "confirmed_clue": {"false_positive", "excluded_natural", "pending_review"},
+    "pending_review": {"confirmed_clue", "excluded_natural", "false_positive", "rectified"},
+    "confirmed_clue": {"false_positive", "excluded_natural", "pending_review", "rectified"},
     "excluded_natural": {"confirmed_clue", "false_positive", "pending_review"},
     "false_positive": {"pending_review"},
+    "rectified": {"confirmed_clue", "false_positive", "pending_review"},
 }
 
 

@@ -109,6 +109,13 @@ def run_multi_period(
             records.append(catalog.register(p, user_time=ut))
         series = catalog.build_series(records, series_id="SERIES-1")
 
+    # 按时间升序回写 records / image_paths，防止乱序输入导致变化方向与岸线速率反转
+    if series is not None and getattr(series, "members", None):
+        ordered_records = list(series.members)
+        if len(ordered_records) == len(records):
+            records = ordered_records
+            image_paths = [r.path for r in records]
+
     # 辅助数据源与来源标注
     aux_cfg = dict(cfg.get("auxiliary_data") or {})
     if admin_vector:
@@ -151,7 +158,8 @@ def run_multi_period(
         reg_results.append(None)
         for i in range(1, len(image_paths)):
             target = RasterioDatasetAdapter(image_paths[i])
-            if _grids_match(ref_adapter, target):
+            # 仅显式 grid_only 时跳过特征配准；同网格影像仍需特征/相位配准检测像素级偏移
+            if reg_cfg.plugin_name == "grid_only":
                 rr = RegistrationResult(
                     ref_image_id=records[0].image_id,
                     target_image_id=records[i].image_id,
@@ -240,9 +248,12 @@ def run_multi_period(
             transect_half_len_m=float(shore_cfg.get("transect_half_length_m", 100.0)),
             max_transects=int(shore_cfg.get("max_transects", 2000)),
             alert_shift_m=float(shore_cfg.get("alert_shift_m", 10.0)),
+            include_island_interiors=bool(shore_cfg.get("include_island_interiors", True)),
+            prevent_centerline_crossing=bool(shore_cfg.get("prevent_centerline_crossing", True)),
         )
         transects_gdf = shore_result["transects_gdf"]
         shorelines_all = shore_result["shorelines_gdf"]
+        segments_gdf = shore_result.get("segments_gdf")
         positions_by_period = shore_result["positions_by_period"]
         shoreline_stats = shore_result["stats"]
 
@@ -328,6 +339,29 @@ def run_multi_period(
                                   geometry="geometry", crs="EPSG:4326")
         )
 
+        # 将自然水位波动图斑对应像素从异常变化掩膜中剔除（避免 eval_bundle 把季节性涨落当异常变化）
+        if (
+            changes_gdf is not None
+            and len(changes_gdf) > 0
+            and "natural_fluctuation" in changes_gdf.columns
+        ):
+            try:
+                from rasterio.features import rasterize
+
+                nat_gdf = changes_gdf[changes_gdf["natural_fluctuation"].astype(bool)]
+                if len(nat_gdf) > 0 and ref_adapter.crs is not None:
+                    nat_ref = nat_gdf.to_crs(ref_adapter.crs)
+                    nat_raster = rasterize(
+                        ((g, 1) for g in nat_ref.geometry if g is not None and not g.is_empty),
+                        out_shape=(h, w),
+                        transform=ref_adapter.transform,
+                        fill=0,
+                        dtype="uint8",
+                    )
+                    change_mask = ((change_mask > 0) & (nat_raster == 0)).astype(np.uint8)
+            except Exception as e:
+                logger.warning(f"自然波动像元扣减失败: {e}")
+
         # ---------- 模块十：每个疑似四乱图斑前后期局部影像对比切片 ----------
         snapshots_meta = []
         if changes_gdf is not None and len(changes_gdf) > 0:
@@ -373,7 +407,8 @@ def run_multi_period(
         # ---------- 模块九：多格式成果矢量与 Excel ----------
         try:
             deliverable_files.update(export_multi_vectors(
-                output_dir, changes_gdf, four_gdf, shorelines_all, transects_gdf
+                output_dir, changes_gdf, four_gdf, shorelines_all, transects_gdf,
+                segments_gdf=segments_gdf,
             ))
         except Exception as e:
             logger.warning(f"多期矢量导出跳过: {e}")
@@ -475,12 +510,25 @@ def run_multi_period(
 
         # ---------- QA eval bundle ----------
         if eval_bundle_dir:
+            # 评测包仅输出异常变化图斑（排除自然水位波动），与 change_mask 口径一致
+            bundle_change_gdf = changes_gdf
+            if (
+                changes_gdf is not None
+                and len(changes_gdf) > 0
+                and "natural_fluctuation" in changes_gdf.columns
+            ):
+                try:
+                    bundle_change_gdf = changes_gdf[
+                        ~changes_gdf["natural_fluctuation"].astype(bool)
+                    ].copy()
+                except Exception:
+                    bundle_change_gdf = changes_gdf
             manifest_path = export_change_eval_bundle(
                 eval_bundle_dir,
                 ref_adapter,
                 change_mask,
                 joint_valid.astype(np.uint8),
-                changes_gdf,
+                bundle_change_gdf,
                 four_issue_gdf=changes_gdf,
                 water_gdf_last=water_gdfs[-1],
                 water_prob_last=extract_results[-1].prob,
@@ -488,6 +536,7 @@ def run_multi_period(
                 pair_summaries=pair_summaries,
                 registry_snapshot=registry.snapshot(),
                 dataset_info=dataset_info,
+                extra_manifest={"natural_fluctuation_excluded_from_change_mask": True},
             )
             bundle_files["eval_bundle_dir"] = eval_bundle_dir
             bundle_files["run_manifest"] = manifest_path
@@ -511,6 +560,7 @@ def run_multi_period(
             "pair_summaries": pair_summaries,
             "shorelines_gdf": shorelines_all,
             "transects_gdf": transects_gdf,
+            "segments_gdf": segments_gdf,
             "shoreline_stats": shoreline_stats,
             "registration_results": reg_results,
             "output_dir": output_dir,

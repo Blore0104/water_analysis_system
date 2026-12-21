@@ -291,7 +291,10 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
             # 土地利用仅作辅助（权重<=0.10；无主证据不加分；不参与类别判定）
             wc_code = None
             worldcover_score = 0.0
-            lon_c, lat_c = (geom.centroid.x, geom.centroid.y)
+            cen = geom.centroid
+            if geom.geom_type == "Polygon" and not geom.contains(cen):
+                cen = geom.representative_point()
+            lon_c, lat_c = (cen.x, cen.y)
             if aux.worldcover_tif_path:
                 wc_code = self._sample_worldcover(aux.worldcover_tif_path, lon_c, lat_c)
                 if wc_code is not None and primary >= pending_thresh:
@@ -317,7 +320,7 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 if not near and is_spectral:
                     siluan_cn, siluan_en = "无", "none"
                 elif primary < pending_thresh:
-                    siluan_cn, siluan_en = ("待核查", "none") if near else ("无", "none")
+                    siluan_cn, siluan_en = ("待核查", "pending") if near else ("无", "none")
                 elif is_gain and not is_loss:
                     siluan_cn, siluan_en = _FOUR_CN["mining"], "mining"
                 elif hardening:
@@ -329,7 +332,7 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 elif d_bsi >= 0.10 and e_spectral >= 0.50:
                     siluan_cn, siluan_en = _FOUR_CN["mining"], "mining"
                 else:
-                    siluan_cn, siluan_en = ("待核查", "none") if near else ("无", "none")
+                    siluan_cn, siluan_en = ("待核查", "pending") if near else ("无", "none")
                 change_type = str(r.get("change_code") or r.get("change_type") or "spectral_change")
                 change_type_cn = str(r.get("change_type_cn") or change_type)
                 change_status = str(r.get("change_status") or ("水域缩减" if is_loss else "水域扩张" if is_gain else "地表变化"))
@@ -374,7 +377,6 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 )
 
             xmin, ymin, xmax, ymax = geom.bounds
-            cen = geom.centroid
             row: Dict[str, Any] = {k: None for k in CHANGE_STANDARD_FIELDS}
             row.update({
                 "patch_id": "",
@@ -428,7 +430,6 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 "source_crs": "EPSG:4326",
                 "review_status": "待核查", "reviewer": "", "review_time": "", "review_note": "",
                 "disclaimer": DISCLAIMER_TEXT,
-                "evidence_chain_json": json.dumps(evidence_parts, ensure_ascii=False),
                 "geometry": geom,
                 "period_from": int(r.get("period_from", 0) or 0),
                 "period_to": int(r.get("period_to", 1) or 1),

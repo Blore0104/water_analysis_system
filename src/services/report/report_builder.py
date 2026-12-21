@@ -206,7 +206,8 @@ def build_water_report(output_dir: str, context: Dict[str, Any]) -> Dict[str, st
             _add_docx_table(doc, ["类型", "数量", "面积(m²)", "面积(亩)"], type_rows)
             doc.add_heading("四、水域专题图", level=1)
             if map_path and os.path.exists(map_path):
-                doc.add_picture(map_path, width=None)
+                from docx.shared import Inches
+                doc.add_picture(map_path, width=Inches(6.0))
             doc.add_heading("五、水域属性台账（前 300 条）", level=1)
             _add_docx_table(doc, attr_headers, attr_rows)
             doc.add_heading("六、数据来源与降级说明", level=1)
@@ -367,7 +368,8 @@ def build_change_report(output_dir: str, context: Dict[str, Any]) -> Dict[str, s
                 if path and os.path.exists(path):
                     doc.add_paragraph(t)
                     try:
-                        doc.add_picture(path, width=None)
+                        from docx.shared import Inches
+                        doc.add_picture(path, width=Inches(6.0))
                     except Exception:
                         pass
             if snapshots:
@@ -376,7 +378,8 @@ def build_change_report(output_dir: str, context: Dict[str, Any]) -> Dict[str, s
                     if path and os.path.exists(path):
                         doc.add_paragraph(label)
                         try:
-                            doc.add_picture(path, width=None)
+                            from docx.shared import Inches
+                            doc.add_picture(path, width=Inches(6.0))
                         except Exception:
                             pass
             doc.add_heading("八、数据来源与降级说明", level=1)

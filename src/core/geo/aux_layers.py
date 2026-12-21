@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from typing import Any, Dict, Optional, Tuple
 
 import geopandas as gpd
@@ -71,15 +73,48 @@ def attach_admin_regions(
         meta["reason"] = f"行政区划 CRS 处理失败: {e}"
         return out, meta
 
-    col_prov = _pick_column(admin, ["province", "prov", "adm1", "adm1_name", "adm1_en", "shapeName"])
+    col_prov = _pick_column(admin, ["province", "prov", "adm1", "adm1_name", "adm1_en"])
     col_city = _pick_column(admin, ["city", "prefecture", "adm2", "adm2_name", "adm2_en"])
     col_county = _pick_column(admin, ["county", "district", "adm3", "adm3_name", "adm3_en"])
-    col_name = _pick_column(admin, ["name", "adm3_name", "adm2_name", "full_name", "shapename", "名称"])
+    col_generic = _pick_column(admin, ["shapeName", "shape_name", "shapename"])
+    col_level = _pick_column(admin, ["shapeType", "shape_type", "adm_level", "level"])
+    col_name = _pick_column(admin, ["name", "adm3_name", "adm2_name", "full_name", "名称"])
     if col_name is None:
-        col_name = col_county or col_city or col_prov
+        col_name = col_county or col_city or col_prov or col_generic
     if col_name is None:
         meta["reason"] = "行政区划缺少可用名称字段"
         return out, meta
+
+    # 识别行政区层级（geoBoundaries: shapeType=ADM1/ADM2/ADM3，或文件名含 ADM1/2/3）
+    file_level = ""
+    m_lv = re.search(r"(adm[123])", os.path.basename(str(admin_vector_path)), flags=re.IGNORECASE)
+    if m_lv:
+        file_level = m_lv.group(1).upper()
+    row_levels = []
+    if col_level is not None:
+        for v in admin[col_level].astype(str).tolist():
+            lv = str(v or "").strip().upper()
+            row_levels.append(lv if lv in ("ADM1", "ADM2", "ADM3") else "")
+    default_level = ""
+    uniq_levels = {lv for lv in row_levels if lv}
+    if len(uniq_levels) == 1:
+        default_level = next(iter(uniq_levels))
+    elif file_level:
+        default_level = file_level
+    elif col_county is not None:
+        default_level = "ADM3"
+    elif col_city is not None:
+        default_level = "ADM2"
+    elif col_prov is not None:
+        default_level = "ADM1"
+
+    def _level_for(j: int) -> str:
+        lv = row_levels[j] if j < len(row_levels) else ""
+        if not lv:
+            lv = default_level
+        if not lv and file_level:
+            lv = file_level
+        return lv
 
     engine = GeoMetricEngine()
     utm = _local_utm(out if out.crs is not None else out.set_crs("EPSG:4326"), engine)
@@ -127,10 +162,36 @@ def attach_admin_regions(
             v = admin.iloc[primary_j].get(col, "")
             return "" if v is None else str(v)
 
+        prov_v, city_v, county_v = _val(col_prov), _val(col_city), _val(col_county)
+        # 通用 shapeName（geoBoundaries）按层级写入对应字段：ADM3→county / ADM2→city / ADM1→province
+        generic_name = ""
+        if col_generic is not None:
+            gv = admin.iloc[primary_j].get(col_generic, "")
+            generic_name = "" if gv is None else str(gv).strip()
+        if not generic_name and col_name is not None and col_name not in (col_prov, col_city, col_county):
+            gv = admin.iloc[primary_j].get(col_name, "")
+            generic_name = "" if gv is None else str(gv).strip()
+        if generic_name:
+            lv = _level_for(primary_j)
+            if lv == "ADM3":
+                county_v = county_v or generic_name
+            elif lv == "ADM2":
+                city_v = city_v or generic_name
+            elif lv == "ADM1":
+                prov_v = prov_v or generic_name
+            else:
+                # 未注明层级时按最细可用层级兜底，避免误写为省级
+                if col_county is not None or col_city is None:
+                    county_v = county_v or generic_name
+                elif col_city is not None:
+                    city_v = city_v or generic_name
+                else:
+                    prov_v = prov_v or generic_name
+
         records.append({
-            "admin_province": _val(col_prov),
-            "admin_city": _val(col_city),
-            "admin_county": _val(col_county),
+            "admin_province": prov_v,
+            "admin_city": city_v,
+            "admin_county": county_v,
             "admin_name_full": "；".join(names) if cross and names else (
                 str(admin.iloc[primary_j].get(col_name, "") or "")
             ),

@@ -65,7 +65,7 @@ def _assert_change_schema(gdf):
     assert len(shorts) == len(set(shorts))
     assert all(len(s.encode("utf-8")) <= 10 for s in shorts)
     for _, r in gdf.iterrows():
-        assert str(r["siluan_type_en"]) in {"occupation", "construction", "mining", "piling", "none"}
+        assert str(r["siluan_type_en"]) in {"occupation", "construction", "mining", "piling", "pending", "none"}
         assert str(r["siluan_type"]) in {"疑似乱占", "疑似乱建", "疑似乱采", "疑似乱堆", "待核查", "无"}
         assert r["disclaimer"] == DISCLAIMER_TEXT
         for col in ("change_desc", "evidence_chain"):

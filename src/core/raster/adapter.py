@@ -129,6 +129,7 @@ def _detect_from_descriptions(descs: Sequence[str]) -> dict:
         any(re.search(r"sr_b[2-7]|(^|[^a-z0-9])b0?5($|[^a-z0-9])", d) for d in descs)
         and not has_s2_b8
     )
+    nir_b8a = None
     for i, d in enumerate(descs, start=1):
         if not d:
             continue
@@ -146,10 +147,13 @@ def _detect_from_descriptions(descs: Sequence[str]) -> dict:
             has_l8_sr and re.search(r"(^|[^a-z0-9])(sr_)?b0?6($|[^a-z0-9])", d)
         ):
             bands["swir1"] = bands["swir1"] or i
-        elif re.search(r"nir|(^|[^a-z0-9])b0?8a?($|[^a-z0-9])", d) or (
+        elif re.search(r"nir|(^|[^a-z0-9])b0?8($|[^a-z0-9])|nir08", d) or (
             has_l8_sr and re.search(r"(^|[^a-z0-9])(sr_)?b0?5($|[^a-z0-9])", d)
         ):
             bands["nir"] = bands["nir"] or i
+        elif re.search(r"(^|[^a-z0-9])b0?8a($|[^a-z0-9])", d):
+            # B8A（红边窄 NIR）仅作为 B8 缺失时的回退，避免抢占真正的 B8
+            nir_b8a = nir_b8a or i
         elif re.search(r"red|(^|[^a-z0-9])(sr_)?b0?4($|[^a-z0-9])", d) and (
             "edge" not in d and "infra" not in d
         ):
@@ -158,14 +162,37 @@ def _detect_from_descriptions(descs: Sequence[str]) -> dict:
             bands["green"] = bands["green"] or i
         elif re.search(r"blue|blu|(^|[^a-z0-9])(sr_)?b0?2($|[^a-z0-9])", d):
             bands["blue"] = bands["blue"] or i
+    if bands["nir"] is None and nir_b8a is not None:
+        bands["nir"] = nir_b8a
     return bands
 
 
-def _detect_sensor(descs: Sequence[str], bands: dict) -> str:
+def _detect_sensor(
+    descs: Sequence[str],
+    bands: dict,
+    band_count: int = 0,
+    is_sat_dtype: bool = False,
+) -> str:
     joined = " ".join(descs)
     if "landsat" in joined or re.search(r"sr_b\d", joined) or bands.get("qa_pixel") is not None:
         return "landsat_c2l2"
-    if "sentinel" in joined or ("b02" in joined and "b08" in joined) or bands.get("scl") is not None:
+    # 兼容带/不带前导零的 Sentinel-2 波段名（B2/B02、B8/B08/B8A）
+    has_s2_tokens = (
+        bool(re.search(r"(^|[^a-z0-9])b0?2($|[^a-z0-9])", joined))
+        and bool(re.search(r"(^|[^a-z0-9])b0?8a?($|[^a-z0-9])", joined))
+    )
+    if "sentinel" in joined or has_s2_tokens or bands.get("scl") is not None:
+        return "sentinel2_l2a"
+    # 无波段描述的标准 12/13 波段 Sentinel-2 切片（如 Sen1Floods11 13 波段）
+    if (
+        is_sat_dtype
+        and band_count in (12, 13)
+        and bands.get("blue") == 2
+        and bands.get("green") == 3
+        and bands.get("red") == 4
+        and bands.get("nir") == 8
+        and bands.get("swir1") in (11, 12)
+    ):
         return "sentinel2_l2a"
     if "gaofen" in joined or re.search(r"\bgf[-_]?\d", joined):
         return "gf_ms"
@@ -241,7 +268,8 @@ def detect_band_profile(src) -> BandProfile:
             bands[key] = idx
             assigned.add(idx)
             tier2_used = True
-        elif ci == ColorInterp.undefined:
+        elif ci in (ColorInterp.undefined, ColorInterp.gray):
+            # 单波段 gray 在无描述多波段卫星切片中常作为 B1（如 Sen1Floods11 13 波段）
             undefined.append(idx)
 
     # Tier 3: 未标记波段，采样区分二值 Alpha 与连续多光谱
@@ -264,13 +292,29 @@ def detect_band_profile(src) -> BandProfile:
             non_alpha.append(idx)
 
     has_rgb = all(bands[k] is not None for k in ("red", "green", "blue"))
+    is_sat_dtype = any(dt != "uint8" for dt in src.dtypes)
     if has_rgb:
         for k in ("nir", "swir1", "swir2"):
             if bands[k] is None and non_alpha:
                 bands[k] = non_alpha.pop(0)
                 tier3_used = True
+    elif len(non_alpha) == 13 and is_sat_dtype:
+        # Sentinel-2 L1C 13 波段标准顺序 (B1,B2,B3,B4,B5,B6,B7,B8,B8A,B9,B10,B11,B12)，
+        # 常见于无波段描述的 Sen1Floods11 切片；按 1-based 波段号映射：2/3/4/8/12/13
+        s2_map = {"blue": 1, "green": 2, "red": 3, "nir": 7, "swir1": 11, "swir2": 12}
+        for k, pos in s2_map.items():
+            if bands[k] is None and pos < len(non_alpha):
+                bands[k] = non_alpha[pos]
+                tier3_used = True
+    elif len(non_alpha) == 12 and is_sat_dtype:
+        # Sentinel-2 L2A 12 波段标准顺序 (B1..B8,B8A,B9,B11,B12，无 B10)
+        # 1-based 波段号：2/3/4/8/11/12
+        s2_map = {"blue": 1, "green": 2, "red": 3, "nir": 7, "swir1": 10, "swir2": 11}
+        for k, pos in s2_map.items():
+            if bands[k] is None and pos < len(non_alpha):
+                bands[k] = non_alpha[pos]
+                tier3_used = True
     elif len(non_alpha) >= 4:
-        is_sat_dtype = any(dt != "uint8" for dt in src.dtypes)
         order = (
             ["blue", "green", "red", "nir", "swir1", "swir2"]
             if is_sat_dtype
@@ -294,7 +338,9 @@ def detect_band_profile(src) -> BandProfile:
     else:
         band_source = "default_order"
 
-    sensor = _detect_sensor(descriptions, bands)
+    sensor = _detect_sensor(
+        descriptions, bands, band_count=int(src.count), is_sat_dtype=is_sat_dtype
+    )
     calib_mode = _detect_calib_mode(src, sensor)
 
     return BandProfile(

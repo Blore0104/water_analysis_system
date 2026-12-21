@@ -83,11 +83,15 @@ def _line_union(gdf: gpd.GeoDataFrame) -> Any:
 
 class ShorelineSeriesAnalyzer:
     def __init__(self, step_m: float = 50.0, transect_half_len_m: float = 100.0,
-                 max_transects: int = 2000, alert_shift_m: float = 10.0):
+                 max_transects: int = 2000, alert_shift_m: float = 10.0,
+                 include_island_interiors: bool = True,
+                 prevent_centerline_crossing: bool = True):
         self.step_m = max(5.0, float(step_m))
         self.half_len_m = max(10.0, float(transect_half_len_m))
         self.max_transects = max(50, int(max_transects))
         self.alert_shift_m = float(alert_shift_m)
+        self.include_island_interiors = bool(include_island_interiors)
+        self.prevent_centerline_crossing = bool(prevent_centerline_crossing)
         self.engine = GeoMetricEngine()
 
     def analyze(
@@ -107,13 +111,21 @@ class ShorelineSeriesAnalyzer:
                      "line_type", "length_m", "geometry"],
             geometry="geometry", crs="EPSG:4326",
         )
+        empty_seg = gpd.GeoDataFrame(
+            columns=["seg_id", "water_id", "water_name", "n_transects",
+                     "seg_length_m", "mean_shift_m", "max_shift_m", "change_class",
+                     "start_lon", "start_lat", "end_lon", "end_lat", "geometry"],
+            geometry="geometry", crs="EPSG:4326",
+        )
         empty_stats = {"transect_total": 0, "transect_valid": 0, "mean_nsm_m": None,
                        "max_retreat_m": None, "max_advance_m": None, "mean_epr_m_per_yr": None,
                        "mean_lrr_m_per_yr": None, "retreat_alert_count": 0,
+                       "segment_count": 0, "segment_total_length_m": 0.0,
                        "shoreline_length_by_period": []}
         positions_by_period: Dict[int, List[float]] = {}
         if n < 2 or any(g is None or len(g) == 0 for g in water_gdfs[:1]):
             return {"transects_gdf": empty_t, "shorelines_gdf": empty_s,
+                    "segments_gdf": empty_seg,
                     "positions_by_period": positions_by_period, "stats": empty_stats}
 
         # 统一图层本地 UTM 投影
@@ -126,6 +138,7 @@ class ShorelineSeriesAnalyzer:
             metric_crs = None
         if metric_crs is None:
             return {"transects_gdf": empty_t, "shorelines_gdf": empty_s,
+                    "segments_gdf": empty_seg,
                     "positions_by_period": positions_by_period, "stats": empty_stats}
         utm_to_wgs = Transformer.from_crs(metric_crs, "EPSG:4326", always_xy=True)
         wgs_to_utm = Transformer.from_crs("EPSG:4326", metric_crs, always_xy=True)
@@ -189,12 +202,15 @@ class ShorelineSeriesAnalyzer:
             if shore_rows else empty_s
         )
 
-        # 沿首期外岸线布设正交断面
+        # 沿首期外岸线（及可选江心洲内环）布设正交断面
         base_ug = utm_gdfs[0]
         base_lines = []
         for g in base_ug.geometry:
             if isinstance(g, Polygon):
                 base_lines.append(LineString(g.exterior.coords))
+                if self.include_island_interiors:
+                    for ring in g.interiors:
+                        base_lines.append(LineString(ring.coords))
         base_shore_union = unary_union(base_lines) if base_lines else None
 
         raw_transects = []
@@ -202,50 +218,52 @@ class ShorelineSeriesAnalyzer:
             poly = base_ug.geometry.iloc[i]
             if not isinstance(poly, Polygon) or poly.exterior is None:
                 continue
-            ring = LineString(poly.exterior.coords)
-            ring_len = ring.length
-            if ring_len < self.step_m:
-                continue
             wid = int(wgs_gdfs[0].iloc[i].get("id", i + 1) or i + 1)
             wname = str(wgs_gdfs[0].iloc[i].get("name", f"水域_{i + 1:03d}"))
-            n_pts = max(1, int(ring_len // self.step_m))
-            delta = min(5.0, self.step_m * 0.25)
-            for k in range(n_pts):
-                d = k * self.step_m
-                p = ring.interpolate(d)
-                p_prev = ring.interpolate(max(0.0, d - delta))
-                p_next = ring.interpolate(min(ring_len, d + delta))
-                tx, ty = p_next.x - p_prev.x, p_next.y - p_prev.y
-                norm = math.hypot(tx, ty)
-                if norm < 1e-6:
+            rings = [poly.exterior]
+            if self.include_island_interiors:
+                rings.extend(list(poly.interiors))
+            for ring_coords in rings:
+                ring = LineString(ring_coords.coords)
+                ring_len = ring.length
+                if ring_len < self.step_m:
                     continue
-                nx, ny = -ty / norm, tx / norm
-                # 确保法向朝外（从水体内部指向陆地）
-                probe = Point(p.x + nx * 0.5, p.y + ny * 0.5)
-                if poly.contains(probe):
-                    nx, ny = -nx, -ny
-                # 窄河道防越界：计算沿 -n 到对岸首期岸线的距离
-                back_ray = LineString([
-                    (p.x, p.y),
-                    (p.x - nx * self.half_len_m, p.y - ny * self.half_len_m),
-                ])
-                d_opp = None
-                if base_shore_union is not None:
-                    inter = back_ray.intersection(base_shore_union)
-                    pts = _points_from_geom(inter)
-                    base_pt = Point(p.x, p.y)
-                    dists = [base_pt.distance(pt) for pt in pts if pt.distance(base_pt) > 0.5]
-                    if dists:
-                        d_opp = min(dists)
-                max_neg = self.half_len_m
-                guard_applied = False
-                if d_opp is not None:
-                    max_neg = max(1.0, min(self.half_len_m, d_opp - 1.0))
-                    guard_applied = d_opp < self.half_len_m
-                raw_transects.append({
-                    "water_id": wid, "water_name": wname, "p": p, "n": (nx, ny),
-                    "max_neg": max_neg, "guard": guard_applied,
-                })
+                n_pts = max(1, int(ring_len // self.step_m))
+                delta = min(5.0, self.step_m * 0.25)
+                for k in range(n_pts):
+                    d = k * self.step_m
+                    p = ring.interpolate(d)
+                    p_prev = ring.interpolate(max(0.0, d - delta))
+                    p_next = ring.interpolate(min(ring_len, d + delta))
+                    tx, ty = p_next.x - p_prev.x, p_next.y - p_prev.y
+                    norm = math.hypot(tx, ty)
+                    if norm < 1e-6:
+                        continue
+                    nx, ny = -ty / norm, tx / norm
+                    # 确保法向朝外（从水体内部指向陆地）
+                    probe = Point(p.x + nx * 0.5, p.y + ny * 0.5)
+                    if poly.contains(probe):
+                        nx, ny = -nx, -ny
+                    # 窄河道防越界：计算沿 -n 到对岸首期岸线的距离
+                    max_neg = self.half_len_m
+                    guard_applied = False
+                    if self.prevent_centerline_crossing and base_shore_union is not None:
+                        back_ray = LineString([
+                            (p.x, p.y),
+                            (p.x - nx * self.half_len_m, p.y - ny * self.half_len_m),
+                        ])
+                        inter = back_ray.intersection(base_shore_union)
+                        pts = _points_from_geom(inter)
+                        base_pt = Point(p.x, p.y)
+                        dists = [base_pt.distance(pt) for pt in pts if pt.distance(base_pt) > 0.5]
+                        if dists:
+                            d_opp = min(dists)
+                            max_neg = max(1.0, min(self.half_len_m, d_opp - 1.0))
+                            guard_applied = d_opp < self.half_len_m
+                    raw_transects.append({
+                        "water_id": wid, "water_name": wname, "p": p, "n": (nx, ny),
+                        "max_neg": max_neg, "guard": guard_applied,
+                    })
 
         if len(raw_transects) > self.max_transects:
             idx = np.linspace(0, len(raw_transects) - 1, self.max_transects).astype(int)
@@ -291,7 +309,12 @@ class ShorelineSeriesAnalyzer:
             p_last = pos[-1]
             nsm = None if (p_last is None or not np.isfinite(p_last)) else float(p_last)
             epr = None
-            if nsm is not None and n >= 2 and years_last is not None and years_last > 0:
+            if (
+                nsm is not None
+                and n >= 2
+                and years_last is not None
+                and years_last >= (7.0 / 365.25)  # 至少 7 天，防止超短间隔年化速率爆炸
+            ):
                 epr = float(nsm / years_last)
             lrr = None
             if times_ok_all and len(pos) >= 3:
@@ -349,6 +372,58 @@ class ShorelineSeriesAnalyzer:
         # 仅保留有效断面的 positions 数组顺序与 gdf 行一致（raw_transects 原顺序）
         positions_by_period = {k: positions[k] for k in range(n)}
 
+        # 连续超阈值断面聚类 → 岸线变化段（同一水域环上相邻断面连续超过 alert_shift_m）
+        seg_rows: List[Dict[str, Any]] = []
+        cluster: List[int] = []
+
+        def _flush_cluster(idx_list: List[int]):
+            if len(idx_list) < 2:
+                return
+            sub = [rows[j] for j in idx_list]
+            shifts = [float(r["nsm_m"]) for r in sub if r["nsm_m"] is not None]
+            if not shifts:
+                return
+            pts = [raw_transects[j]["p"] for j in idx_list]
+            seg_len = sum(
+                float(pts[m].distance(pts[m + 1])) for m in range(len(pts) - 1)
+            )
+            line_utm = LineString([(p.x, p.y) for p in pts])
+            line_wgs = shapely_transform(utm_to_wgs.transform, line_utm)
+            mean_shift = float(np.mean(shifts))
+            start_lon, start_lat = utm_to_wgs.transform(pts[0].x, pts[0].y)
+            end_lon, end_lat = utm_to_wgs.transform(pts[-1].x, pts[-1].y)
+            seg_rows.append({
+                "seg_id": f"SEG-{len(seg_rows) + 1:04d}",
+                "water_id": int(sub[0]["water_id"]),
+                "water_name": str(sub[0]["water_name"]),
+                "n_transects": len(sub),
+                "seg_length_m": round(seg_len, 2),
+                "mean_shift_m": round(mean_shift, 2),
+                "max_shift_m": round(max(abs(s) for s in shifts), 2),
+                "change_class": "retreat" if mean_shift < 0 else "advance",
+                "start_lon": round(start_lon, 6),
+                "start_lat": round(start_lat, 6),
+                "end_lon": round(end_lon, 6),
+                "end_lat": round(end_lat, 6),
+                "geometry": line_wgs,
+            })
+
+        last_wid = None
+        for j, r in enumerate(rows):
+            over = r["nsm_m"] is not None and abs(float(r["nsm_m"])) >= self.alert_shift_m
+            if over and (not cluster or int(r["water_id"]) == last_wid):
+                cluster.append(j)
+                last_wid = int(r["water_id"])
+            else:
+                _flush_cluster(cluster)
+                cluster = [j] if over else []
+                last_wid = int(r["water_id"]) if over else None
+        _flush_cluster(cluster)
+        segments_gdf = (
+            gpd.GeoDataFrame(seg_rows, geometry="geometry", crs="EPSG:4326")
+            if seg_rows else empty_seg
+        )
+
         valid_nsm = [r["nsm_m"] for r in rows if r["nsm_m"] is not None]
         valid_epr = [r["epr_m_per_yr"] for r in rows if r["epr_m_per_yr"] is not None]
         valid_lrr = [r["lrr_m_per_yr"] for r in rows if r["lrr_m_per_yr"] is not None]
@@ -361,12 +436,15 @@ class ShorelineSeriesAnalyzer:
             "mean_epr_m_per_yr": round(float(np.mean(valid_epr)), 3) if valid_epr else None,
             "mean_lrr_m_per_yr": round(float(np.mean(valid_lrr)), 3) if valid_lrr else None,
             "retreat_alert_count": int(sum(1 for r in rows if r["is_retreat_alert"])),
+            "segment_count": int(len(seg_rows)),
+            "segment_total_length_m": round(float(sum(s["seg_length_m"] for s in seg_rows)), 2),
             "shoreline_length_by_period": shoreline_length_by_period,
             "metric_crs": metric_str,
         }
         return {
             "transects_gdf": transects_gdf,
             "shorelines_gdf": shore_gdf,
+            "segments_gdf": segments_gdf,
             "positions_by_period": positions_by_period,
             "stats": stats,
         }

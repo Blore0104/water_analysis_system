@@ -206,7 +206,7 @@ with tab1:
                   f"{stats.get('总水域面积_km2', 0):.4f} km²", border=True)
         k3.metric("实际插件", str(res.get("plugin_name", "")), border=True)
         k4.metric("置信度来源", str(quality.get("confidence_source", "")), border=True)
-        sub1, sub2, sub3 = st.tabs([":material:map: 专题图", ":material:table_chart: 12 项标准属性", ":material:download: 成果导出"])
+        sub1, sub2, sub3 = st.tabs([":material/map: 专题图", ":material/table_chart: 12 项标准属性", ":material/download: 成果导出"])
         with sub1:
             files = res.get("files", {}) or {}
             _show_img(files.get("thematic_map", os.path.join(output_dir, "water_bodies_map.png")), "水域识别专题图")
@@ -296,11 +296,11 @@ with tab2:
                   f"回退扣减 {reg_pen:.2f}", border=True)
 
         sub1, sub2, sub3, sub4, sub5 = st.tabs([
-            ":material:map: 专题图与对比图",
-            ":material:table_chart: 变化图斑台账",
-            ":material:warning: 疑似四乱与复核",
-            ":material:photo_library: 前后期对比",
-            ":material:download: 成果导出",
+            ":material/map: 专题图与对比图",
+            ":material/table_chart: 变化图斑台账",
+            ":material/warning: 疑似四乱与复核",
+            ":material/photo_library: 前后期对比",
+            ":material/download: 成果导出",
         ])
         mfiles = res_m.get("deliverable_files", {}) or {}
         maps = mfiles.get("maps", {}) if isinstance(mfiles.get("maps"), dict) else {}

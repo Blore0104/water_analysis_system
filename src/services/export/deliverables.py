@@ -40,6 +40,13 @@ TRANSECT_SHAPE_MAP = {
     "is_retreat_alert": "ret_alert", "cross_bank_guard": "cb_guard",
     "max_search_neg_m": "max_neg_m",
 }
+SHORELINE_SEGMENT_SHAPE_MAP = {
+    "seg_id": "seg_id", "water_id": "water_id", "water_name": "water_nm",
+    "n_transects": "n_tr", "seg_length_m": "seg_len_m",
+    "mean_shift_m": "mean_sh_m", "max_shift_m": "max_sh_m",
+    "change_class": "chg_class", "start_lon": "st_lon", "start_lat": "st_lat",
+    "end_lon": "end_lon", "end_lat": "end_lat",
+}
 
 
 def _to_geo_df_empty(columns, crs="EPSG:4326"):
@@ -297,6 +304,7 @@ def export_multi_vectors(
     four_gdf: gpd.GeoDataFrame,
     shorelines_gdf: gpd.GeoDataFrame,
     transects_gdf: gpd.GeoDataFrame,
+    segments_gdf: Optional[gpd.GeoDataFrame] = None,
 ) -> Dict[str, str]:
     files: Dict[str, str] = {}
     out = Path(output_dir)
@@ -307,7 +315,11 @@ def export_multi_vectors(
     files.update(change_files)
     # 四乱疑似图斑
     files.update(_write_vector_bundle(four_gdf, output_dir, "four_issues", CHANGE_SHAPEFILE_FIELD_MAP))
-    # 岸线与断面
+    # 岸线、断面与岸线变化段
     files.update(_write_vector_bundle(shorelines_gdf, output_dir, "shorelines", SHORELINE_SHAPE_MAP))
     files.update(_write_vector_bundle(transects_gdf, output_dir, "shoreline_transects", TRANSECT_SHAPE_MAP))
+    if segments_gdf is not None:
+        files.update(_write_vector_bundle(
+            segments_gdf, output_dir, "shoreline_segments", SHORELINE_SEGMENT_SHAPE_MAP,
+        ))
     return files
