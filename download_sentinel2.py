@@ -28,7 +28,7 @@ import re
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
-from rasterio.enums import ColorInterp
+from rasterio.enums import ColorInterp, Resampling
 from rasterio.windows import Window
 from pyproj import Transformer
 
@@ -104,11 +104,11 @@ def download(tile, date_seq, lon, lat, size_km, out_path):
     # 下载 SWIR 波段(B11/B12, 20m分辨率), 重采样到10m
     # 先计算 20m 影像中的对应窗口
     with rasterio.open(f'/vsicurl/{S2}/{date_seq}R20m/B11.jp2') as src20:
-        cs20 = int((e_min - src20.bounds.left) / src20.res[0])
-        ce20 = int((e_max - src20.bounds.left) / src20.res[0])
-        rs20 = int((src20.bounds.top - n_max) / src20.res[1])
-        re20 = int((src20.bounds.top - n_min) / src20.res[1])
-        win20 = Window(cs20, rs20, ce20 - cs20, re20 - rs20)
+        cs20 = max(0, int((e_min - src20.bounds.left) / src20.res[0]))
+        ce20 = min(src20.width, int((e_max - src20.bounds.left) / src20.res[0]))
+        rs20 = max(0, int((src20.bounds.top - n_max) / src20.res[1]))
+        re20 = min(src20.height, int((src20.bounds.top - n_min) / src20.res[1]))
+        win20 = Window(cs20, rs20, max(1, ce20 - cs20), max(1, re20 - rs20))
     from PIL import Image
     h10, w10 = data['red'].shape
     for name, f in [('swir1', 'B11.jp2'), ('swir2', 'B12.jp2')]:
@@ -119,18 +119,28 @@ def download(tile, date_seq, lon, lat, size_km, out_path):
         data[name] = arr10
         print(f'  读取 {name}({f}, 20m→10m): {arr10.shape}', flush=True)
 
+    # SCL 场景分类云掩膜(20m, 最近邻重采样到10m, 作为第7波段)
+    with rasterio.open(f'/vsicurl/{S2}/{date_seq}R20m/SCL.jp2') as src20:
+        scl10 = src20.read(
+            1, window=win20, out_shape=(h10, w10), resampling=Resampling.nearest
+        ).astype(np.int16)
+    data['scl'] = scl10
+    print(f'  读取 scl(SCL.jp2, 20m→10m nearest): {scl10.shape}', flush=True)
+
     stack = np.stack([data['red'], data['green'], data['blue'], data['nir'],
-                      data['swir1'], data['swir2']]).astype(np.int16)
+                      data['swir1'], data['swir2'], data['scl']]).astype(np.int16)
     h, w = stack.shape[1], stack.shape[2]
     os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
-    profile = dict(driver='GTiff', height=h, width=w, count=6, dtype='int16',
+    profile = dict(driver='GTiff', height=h, width=w, count=7, dtype='int16',
                    crs=crs, transform=out_transform, compress='lzw')
     with rasterio.open(out_path, 'w', **profile) as dst:
         dst.write(stack)
+        dst.descriptions = ('Red', 'Green', 'Blue', 'NIR', 'SWIR1', 'SWIR2', 'SCL')
         dst.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue,
-                           ColorInterp.undefined, ColorInterp.undefined, ColorInterp.undefined)
-        dst.scales = (0.0001,) * 6
-    print(f'已保存: {out_path} ({w}x{h}x6, int16 反射率×10000)', flush=True)
+                           ColorInterp.undefined, ColorInterp.undefined,
+                           ColorInterp.undefined, ColorInterp.undefined)
+        dst.scales = (0.0001,) * 6 + (1.0,)
+    print(f'已保存: {out_path} ({w}x{h}x7, int16 反射率×10000 + SCL)', flush=True)
     return out_path
 
 
