@@ -194,6 +194,10 @@ class PluginRegistry:
 def register_builtin_plugins(registry: PluginRegistry) -> PluginRegistry:
     """注册全部内置插件（legacy 插件仅注册元数据，不触发任何重型导入）。"""
     from src.core.preprocess.registration import FeatureRegistrator, GridAlignRegistrator
+    from src.engines.change.mask_spectral import MaskSpectralChangeDetector
+    from src.engines.change.natural_filter import NaturalFluctuationFilter
+    from src.engines.four_issues.detectors import RtdetrApacheBackend, TorchvisionDetectorBackend
+    from src.engines.four_issues.multi_evidence import MultiEvidenceFourIssuesClassifier
     from src.engines.water.legacy_plugins import (
         LegacyIndexPlugin,
         LegacyRgbDeepSegPlugin,
@@ -212,6 +216,12 @@ def register_builtin_plugins(registry: PluginRegistry) -> PluginRegistry:
     registry.register(MsPhysOtsuExtractor)
     registry.register(SmpRgbWaterExtractor, aliases=("rgb_smp_seg",))
     registry.register(RgbPhysMorphExtractor)
+    # 多期变化 / 自然波动过滤 / 四乱研判（模块五~七）
+    registry.register(MaskSpectralChangeDetector)
+    registry.register(NaturalFluctuationFilter)
+    registry.register(MultiEvidenceFourIssuesClassifier)
+    registry.register(TorchvisionDetectorBackend)
+    registry.register(RtdetrApacheBackend, aliases=("rtdetr_apache",))
     # Legacy（保留但默认禁用，commercial_compliant 下被拦截）
     registry.register(
         LegacyWaterDetectPlugin,

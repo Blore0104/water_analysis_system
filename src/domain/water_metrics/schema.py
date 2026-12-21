@@ -125,3 +125,106 @@ def export_fields_map_csv(path: str) -> str:
             blen = len(short.encode("utf-8"))
             w.writerow([std, short, blen, "true" if blen <= 10 else "false"])
     return str(path)
+
+
+# ==================== 变化图斑 / 四乱疑似线索标准字段（CTO §4.2） ====================
+CHANGE_STANDARD_FIELDS = [
+    "patch_id", "entity_id",
+    "location_desc", "near_water_name", "water_relation", "dist_to_water_m",
+    "mgmt_zone_source", "scope_source", "scope_notice",
+    "center_lon", "center_lat",
+    "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
+    "admin_province", "admin_city", "admin_county", "admin_name_full", "admin_cross", "admin_source",
+    "change_area_m2", "change_area_mu", "prev_area_m2", "curr_area_m2", "area_change_pct",
+    "change_type", "change_type_cn", "change_status", "natural_score", "natural_fluctuation",
+    "siluan_type", "siluan_type_en",
+    "prev_image_time", "prev_image_id", "curr_image_time", "curr_image_id",
+    "change_desc", "evidence_chain",
+    "confidence", "confidence_level", "confidence_basis", "review_priority",
+    "compare_img_path", "before_img_path", "after_img_path", "compare_error",
+    "geom_quality", "source_crs",
+    "review_status", "reviewer", "review_time", "review_note", "disclaimer",
+]
+
+CHANGE_LEGACY_ALIASES: Dict[str, str] = {
+    "change_id": "patch_id",
+    "area_m2": "change_area_m2",
+    "area_mu": "change_area_mu",
+    "period1_area": "prev_area_m2",
+    "period2_area": "curr_area_m2",
+    "description": "change_desc",
+    "lon_wgs84": "center_lon",
+    "lat_wgs84": "center_lat",
+    "associated_water": "near_water_name",
+    "distance_to_water_m": "dist_to_water_m",
+    "severity": "review_priority",
+    "risk_level": "review_priority",
+}
+
+CHANGE_SHAPEFILE_FIELD_MAP: Dict[str, str] = {
+    "patch_id": "patch_id",
+    "entity_id": "entity_id",
+    "location_desc": "loc_desc",
+    "near_water_name": "near_wtr",
+    "water_relation": "wtr_rel",
+    "dist_to_water_m": "dist_w_m",
+    "mgmt_zone_source": "zone_src",
+    "scope_source": "scope_src",
+    "scope_notice": "scope_note",
+    "center_lon": "cen_lon",
+    "center_lat": "cen_lat",
+    "bbox_min_lon": "min_lon",
+    "bbox_min_lat": "min_lat",
+    "bbox_max_lon": "max_lon",
+    "bbox_max_lat": "max_lat",
+    "admin_province": "adm_prov",
+    "admin_city": "adm_city",
+    "admin_county": "adm_cnty",
+    "admin_name_full": "adm_full",
+    "admin_cross": "adm_x",
+    "admin_source": "adm_src",
+    "change_area_m2": "chg_m2",
+    "change_area_mu": "chg_mu",
+    "prev_area_m2": "prev_m2",
+    "curr_area_m2": "curr_m2",
+    "area_change_pct": "chg_pct",
+    "change_type": "chg_type",
+    "change_type_cn": "chg_tp_cn",
+    "change_status": "chg_stat",
+    "natural_score": "nat_scr",
+    "natural_fluctuation": "nat_fluc",
+    "siluan_type": "siluan_cn",
+    "siluan_type_en": "siluan_en",
+    "prev_image_time": "prev_tm",
+    "prev_image_id": "prev_id",
+    "curr_image_time": "curr_tm",
+    "curr_image_id": "curr_id",
+    "change_desc": "chg_desc",
+    "evidence_chain": "evid_chn",
+    "confidence": "conf",
+    "confidence_level": "conf_lvl",
+    "confidence_basis": "conf_bas",
+    "review_priority": "rev_prio",
+    "compare_img_path": "cmp_img",
+    "before_img_path": "bef_img",
+    "after_img_path": "aft_img",
+    "compare_error": "cmp_err",
+    "geom_quality": "geom_qlt",
+    "source_crs": "src_crs",
+    "review_status": "rev_stat",
+    "reviewer": "reviewer",
+    "review_time": "rev_time",
+    "review_note": "rev_note",
+    "disclaimer": "disclaim",
+}
+
+
+def export_change_fields_map_csv(path: str) -> str:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["standard_name", "shapefile_name", "byte_len", "within_10_bytes"])
+        for std, short in CHANGE_SHAPEFILE_FIELD_MAP.items():
+            blen = len(short.encode("utf-8"))
+            w.writerow([std, short, blen, "true" if blen <= 10 else "false"])
+    return str(path)

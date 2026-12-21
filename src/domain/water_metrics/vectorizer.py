@@ -96,8 +96,8 @@ class WaterVectorizer:
         self.engine = engine or GeoMetricEngine()
         self.aux_config = aux_config or {}
 
-    def vectorize(self, adapter, result) -> Dict[str, Any]:
-        record = adapter.get_record()
+    def vectorize(self, adapter, result, record_override=None) -> Dict[str, Any]:
+        record = record_override or adapter.get_record()
         profile = adapter.get_band_profile()
         src_crs = adapter.crs
         if src_crs is None:
