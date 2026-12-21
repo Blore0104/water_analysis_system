@@ -85,11 +85,25 @@ class GeoMetricEngine:
         pt = g_wgs.centroid
         return self.utm_crs_for_lonlat(pt.x, pt.y)
 
-    def to_metric(self, geom, src_crs) -> Tuple[object, CRS]:
-        """将要素转换到其本地 UTM 投影。"""
+    def utm_crs_for_bounds(self, bounds, src_crs) -> CRS:
+        """按图层外包框中心（WGS84）推导统一本地 UTM CRS，避免跨 6° 带要素投影分裂。"""
+        if src_crs is None:
+            raise ValueError("源数据缺少 CRS，无法推导本地 UTM")
+        minx, miny, maxx, maxy = [float(v) for v in bounds]
+        cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
+        src = self._norm_crs(src_crs)
+        if src == _WGS84:
+            lon, lat = cx, cy
+        else:
+            tr = self._transformer(src, _WGS84)
+            lon, lat = tr.transform(cx, cy)
+        return self.utm_crs_for_lonlat(lon, lat)
+
+    def to_metric(self, geom, src_crs, metric_crs=None):
+        """将要素转换到本地 UTM 投影；可传入统一 metric_crs 供同图层要素共用。"""
         if src_crs is None:
             raise ValueError("源数据缺少 CRS，无法转换到本地 UTM")
-        utm = self.utm_crs_for_geom(geom, src_crs)
+        utm = self._norm_crs(metric_crs) if metric_crs is not None else self.utm_crs_for_geom(geom, src_crs)
         src = self._norm_crs(src_crs)
         if src == utm:
             return geom, utm
@@ -123,20 +137,20 @@ class GeoMetricEngine:
     def perimeter_m(self, geom, src_crs) -> float:
         return self.area_and_perimeter_m(geom, src_crs)[1]
 
-    def length_m(self, geom, src_crs) -> float:
+    def length_m(self, geom, src_crs, metric_crs=None) -> float:
         """线要素长度（或面要素边界长度），在本地 UTM 下测算，单位米。"""
         if geom is None or geom.is_empty:
             return 0.0
-        geom_utm, _ = self.to_metric(geom, src_crs)
+        geom_utm, _ = self.to_metric(geom, src_crs, metric_crs=metric_crs)
         return float(geom_utm.length)
 
-    def distance_m(self, geom_a, geom_b, src_crs) -> float:
+    def distance_m(self, geom_a, geom_b, src_crs, metric_crs=None) -> float:
         """两要素最近距离，单位米（同一本地 UTM 投影下计算）。"""
         if geom_a is None or geom_b is None or geom_a.is_empty or geom_b.is_empty:
             return 0.0
         if src_crs is None:
             raise ValueError("源数据缺少 CRS，无法计算物理距离")
-        utm = self.utm_crs_for_geom(geom_a, src_crs)
+        utm = self._norm_crs(metric_crs) if metric_crs is not None else self.utm_crs_for_geom(geom_a, src_crs)
         src = self._norm_crs(src_crs)
         if src == utm:
             a_u, b_u = geom_a, geom_b
@@ -146,14 +160,14 @@ class GeoMetricEngine:
             b_u = shapely_transform(tr.transform, geom_b)
         return float(a_u.distance(b_u))
 
-    def buffer(self, geom, distance_m: float, src_crs):
+    def buffer(self, geom, distance_m: float, src_crs, metric_crs=None):
         """在本地 UTM 下做等距缓冲，再转回源 CRS（传入 EPSG:4326 时结果为经纬度多边形）。"""
         if geom is None or geom.is_empty:
             return geom
         if src_crs is None:
             raise ValueError("源数据缺少 CRS，无法进行物理缓冲")
         src = self._norm_crs(src_crs)
-        geom_utm, utm = self.to_metric(geom, src_crs)
+        geom_utm, utm = self.to_metric(geom, src_crs, metric_crs=metric_crs)
         buffered = geom_utm.buffer(float(distance_m))
         if src == utm:
             return buffered

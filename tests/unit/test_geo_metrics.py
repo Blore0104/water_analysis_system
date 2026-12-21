@@ -160,3 +160,26 @@ def test_geodesic_polygon_with_hole_is_net_area():
     hole_area = engine.area_m2(hole, "EPSG:4326")
     assert area < outer_area
     assert abs(area - (outer_area - hole_area)) / outer_area < 0.005
+
+
+def test_utm_crs_for_bounds_and_consistent_metric_crs_across_zone_boundary():
+    engine = GeoMetricEngine()
+    # 108°E 为 UTM Zone 48N / 49N 交界（如重庆以东）；同图层应统一使用按包围框中心推导的 metric_crs
+    bounds = (107.9, 30.0, 108.1, 30.1)
+    layer_crs = engine.utm_crs_for_bounds(bounds, "EPSG:4326")
+    assert layer_crs.to_epsg() in (32648, 32649)
+    p_west = Point(107.95, 30.05)
+    p_east = Point(108.05, 30.05)
+    _, crs_w = engine.to_metric(p_west, "EPSG:4326")
+    _, crs_e = engine.to_metric(p_east, "EPSG:4326")
+    assert crs_w.to_epsg() != crs_e.to_epsg(), "测试点应跨 6° 带交界"
+
+    g_w, crs_w2 = engine.to_metric(p_west, "EPSG:4326", metric_crs=layer_crs)
+    g_e, crs_e2 = engine.to_metric(p_east, "EPSG:4326", metric_crs=layer_crs)
+    assert crs_w2 == layer_crs and crs_e2 == layer_crs
+    dist = engine.distance_m(p_west, p_east, "EPSG:4326", metric_crs=layer_crs)
+    assert dist == pytest.approx(9649.89, rel=0.05)  # ~0.1° 经度在 30°N 约 9.65km
+    line = LineString([(107.95, 30.05), (108.05, 30.05)])
+    assert engine.length_m(line, "EPSG:4326", metric_crs=layer_crs) == pytest.approx(dist, rel=0.01)
+    buf = engine.buffer(p_west, 100.0, "EPSG:4326", metric_crs=layer_crs)
+    assert buf.geom_type in ("Polygon", "MultiPolygon") and not buf.is_empty

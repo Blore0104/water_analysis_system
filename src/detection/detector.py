@@ -8,12 +8,9 @@ YOLO模型管理
 2. 提供统一预测接口
 """
 
-from ultralytics import YOLO
-
-
 class Detector:
     """
-    YOLO检测器
+    YOLO检测器（Legacy 非商用 AGPL-3.0 组件）
     """
 
     def __init__(self, model_path: str):
@@ -25,6 +22,15 @@ class Detector:
         model_path : str
             best.pt路径
         """
+        from src.engines.registry import LicenseComplianceError, get_license_policy
+
+        if get_license_policy() == "commercial_compliant":
+            raise LicenseComplianceError(
+                "许可证门禁拦截：当前 license_policy=commercial_compliant，"
+                "严禁加载 legacy YOLOv8（AGPL-3.0，models/best.pt）与 import ultralytics"
+            )
+        # 惰性导入：顶层导入本模块不会触发 ultralytics 导入
+        from ultralytics import YOLO
 
         print("=" * 60)
         print("正在加载YOLO模型...")

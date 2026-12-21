@@ -40,6 +40,7 @@ from src.detection.batch import BatchProcessor
 from src.detection.exporter import ResultExporter
 from src.detection.geo_transform import GeoTransformer, extract_water_mask
 from src.detection.visualize import Visualizer
+from src.engines.registry import LicenseComplianceError, get_license_policy
 from src.water.illegal_detector import IllegalDetector
 from src.water.water_analyzer import WaterAnalyzer
 from src.water.water_extractor import WaterExtractor
@@ -78,7 +79,11 @@ def fmt_num(val, fmt=",.1f"):
 
 @st.cache_resource(max_entries=3)
 def get_detector(model_path: str) -> IllegalDetector:
-    """缓存 YOLO 四乱检测器，避免重复加载权重"""
+    """缓存 YOLO 四乱检测器，避免重复加载权重（商用合规策略下禁止加载 legacy AGPL 模型）。"""
+    if get_license_policy() == "commercial_compliant":
+        raise LicenseComplianceError(
+            "当前 license_policy=commercial_compliant：legacy YOLOv8（AGPL-3.0，models/best.pt）默认禁用，严禁加载"
+        )
     return IllegalDetector(model_path)
 
 
@@ -329,6 +334,14 @@ with st.sidebar:
         index=0,
         help="默认 models/best.pt 为 result28_v8s_pass3（训练集自报指标，非独立评测）；权重为 Ultralytics YOLOv8（AGPL-3.0），仅作 legacy 基线，商用/对外部署不得依赖",
     )
+    if get_license_policy() == "commercial_compliant" and any(
+        "best.pt" in str(m) or "legacy" in str(m) for m in _avail_models
+    ):
+        st.warning(
+            "non-commercial legacy 模型：models/best.pt 为 Ultralytics YOLOv8（AGPL-3.0，非商用/需授权），"
+            "当前 commercial_compliant 策略下默认禁用且不会加载；商用请选用可商用插件。",
+            icon=":material/warning:",
+        )
 
     water_method = st.selectbox(
         "水体提取引擎",
@@ -460,6 +473,13 @@ with tab1:
                     else:
                         result["水域分析"] = {"总水域数量": 0, "总水域面积_亩": 0.0}
 
+                    if run_illegal and get_license_policy() == "commercial_compliant":
+                        st.warning(
+                            "当前 license_policy=commercial_compliant：已禁用 legacy YOLOv8（AGPL-3.0）四乱检测，"
+                            "本次仅执行水域提取；如需 legacy 对照请切换非商用策略。",
+                            icon=":material/policy:",
+                        )
+                        run_illegal = False
                     if run_illegal:
                         st.write("3/4 执行 Geo-SAHI 大图切片四乱目标检测与涉水关联...")
                         detector = get_detector(model_path)

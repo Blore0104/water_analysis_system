@@ -4,11 +4,13 @@
 公共 AOI 裁剪、岸线法向断面位移、可选 TinyCD 兜底、三源交叉研判与交付级导出。
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import geopandas as gpd
 from shapely.ops import unary_union
@@ -16,13 +18,37 @@ from shapely.ops import unary_union
 from src.detection.exporter import ResultExporter
 from src.detection.geo_transform import GeoTransformer, extract_water_mask
 from src.detection.visualize import Visualizer
+from src.engines.registry import LicenseComplianceError, get_license_policy
 from src.utils.config import Config
 from src.water.change_detector import ChangeDetector
-from src.water.illegal_detector import IllegalDetector
 from src.water.shoreline_analyzer import ShorelineAnalyzer, extract_shorelines_gdf
 from src.water.water_extractor import WaterExtractor
 
+if TYPE_CHECKING:
+    from src.water.illegal_detector import IllegalDetector
+
 logger = logging.getLogger("WaterAnalysis")
+
+_ILLEGAL_GDF_COLUMNS = [
+    "id", "type", "class_en", "class_id", "confidence", "area_m2", "area_mu",
+    "lon_wgs84", "lat_wgs84", "near_water", "in_water", "water_relation",
+    "water_distance_m", "water_name", "geometry",
+]
+
+
+def _empty_illegal_gdf(crs=None) -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame(columns=_ILLEGAL_GDF_COLUMNS, crs=crs)
+
+
+def _empty_illegal_stats() -> Dict[str, Any]:
+    return {
+        "总检测数": 0,
+        "总占地面积_m2": 0.0,
+        "总占地面积_亩": 0.0,
+        "涉水数量": 0,
+        "水体内部数量": 0,
+        "分类统计": {},
+    }
 
 
 class WaterAnalyzer:
@@ -52,13 +78,28 @@ class WaterAnalyzer:
             else bool(self.cfg.get("change", "enable_tinycd", default=False))
         )
 
-        # 支持从外部复用 IllegalDetector（如 BatchProcessor），避免反复加载权重
-        self.illegal_detector = illegal_detector if illegal_detector is not None else IllegalDetector(model_path)
+        # 支持从外部复用 IllegalDetector（如 BatchProcessor），避免反复加载权重；
+        # 商用合规策略下延迟创建且严禁加载 legacy YOLO/best.pt。
+        self._model_path = model_path
+        self._illegal_detector = illegal_detector
+        self._commercial_policy = get_license_policy() == "commercial_compliant"
         self.change_detector = ChangeDetector()
         self.exporter = ResultExporter(output_dir)
         self.visualizer = Visualizer(output_dir)
 
         os.makedirs(output_dir, exist_ok=True)
+
+    @property
+    def illegal_detector(self) -> "IllegalDetector":
+        if self._illegal_detector is None:
+            if self._commercial_policy:
+                raise LicenseComplianceError(
+                    "许可证门禁拦截：license_policy=commercial_compliant 已禁用 legacy YOLOv8（AGPL-3.0）四乱检测"
+                )
+            from src.water.illegal_detector import IllegalDetector
+
+            self._illegal_detector = IllegalDetector(self._model_path)
+        return self._illegal_detector
 
     def analyze_single_image(
         self,
@@ -78,6 +119,13 @@ class WaterAnalyzer:
             "输入影像": tif_path,
             "输出目录": self.output_dir,
         }
+        if run_illegal and self._commercial_policy:
+            logger.warning(
+                "license_policy=commercial_compliant：已跳过 legacy YOLOv8（AGPL-3.0）四乱检测，不加载 models/best.pt"
+            )
+            result["四乱检测许可说明"] = "commercial_compliant 默认禁用 legacy YOLOv8（AGPL-3.0），本次未执行四乱推理"
+            result["四乱检测"] = _empty_illegal_stats()
+            run_illegal = False
 
         geo_trans = GeoTransformer(tif_path)
         water_gdf = None
@@ -252,10 +300,16 @@ class WaterAnalyzer:
         water_gdf1 = geo_trans1.mask_to_gdf(mask1)
         if len(water_gdf1) > 0:
             water_gdf1 = WaterExtractor(water_gdf1, tif_path=tif1_path, extract_mode=q1.get("mode", "")).extract_and_classify()
-        detections1 = self.illegal_detector.detect(tif1_path, conf_threshold=conf_threshold, use_slicing=self.use_slicing)
-        if len(water_gdf1) > 0:
-            detections1 = self.illegal_detector.associate_with_water(detections1, water_gdf1, buffer_distance_m=buf_m, det_crs=geo_trans1.crs)
-        illegal_gdf1 = self.illegal_detector.detections_to_gdf(detections1, crs=geo_trans1.crs)
+        run_illegal = not self._commercial_policy
+        if run_illegal:
+            detections1 = self.illegal_detector.detect(tif1_path, conf_threshold=conf_threshold, use_slicing=self.use_slicing)
+            if len(water_gdf1) > 0:
+                detections1 = self.illegal_detector.associate_with_water(detections1, water_gdf1, buffer_distance_m=buf_m, det_crs=geo_trans1.crs)
+            illegal_gdf1 = self.illegal_detector.detections_to_gdf(detections1, crs=geo_trans1.crs)
+        else:
+            logger.warning("license_policy=commercial_compliant：已跳过 legacy YOLOv8 四乱检测，不加载 models/best.pt")
+            detections1 = []
+            illegal_gdf1 = _empty_illegal_gdf(geo_trans1.crs)
 
         # 3. 后期提取
         mask2, _, q2 = extract_water_mask(
@@ -264,10 +318,14 @@ class WaterAnalyzer:
         water_gdf2 = geo_trans2.mask_to_gdf(mask2)
         if len(water_gdf2) > 0:
             water_gdf2 = WaterExtractor(water_gdf2, tif_path=tif2_path, extract_mode=q2.get("mode", "")).extract_and_classify()
-        detections2 = self.illegal_detector.detect(tif2_path, conf_threshold=conf_threshold, use_slicing=self.use_slicing)
-        if len(water_gdf2) > 0:
-            detections2 = self.illegal_detector.associate_with_water(detections2, water_gdf2, buffer_distance_m=buf_m, det_crs=geo_trans2.crs)
-        illegal_gdf2 = self.illegal_detector.detections_to_gdf(detections2, crs=geo_trans2.crs)
+        if run_illegal:
+            detections2 = self.illegal_detector.detect(tif2_path, conf_threshold=conf_threshold, use_slicing=self.use_slicing)
+            if len(water_gdf2) > 0:
+                detections2 = self.illegal_detector.associate_with_water(detections2, water_gdf2, buffer_distance_m=buf_m, det_crs=geo_trans2.crs)
+            illegal_gdf2 = self.illegal_detector.detections_to_gdf(detections2, crs=geo_trans2.crs)
+        else:
+            detections2 = []
+            illegal_gdf2 = _empty_illegal_gdf(geo_trans2.crs)
 
         result["前期统计"] = {
             "水域图斑数": len(water_gdf1),
@@ -386,7 +444,7 @@ class WaterAnalyzer:
             chg_map_path = os.path.join(self.output_dir, "change_detection_map.png")
             self.exporter.export_html_report(
                 {},
-                self.illegal_detector.get_statistics(detections2),
+                self.illegal_detector.get_statistics(detections2) if run_illegal else _empty_illegal_stats(),
                 change_summary,
                 water_gdf=water_gdf2,
                 illegal_gdf=illegal_gdf2,

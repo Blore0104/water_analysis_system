@@ -1,5 +1,8 @@
 # 核心深度学习与遥感处理依赖 (Python 3.12 + PyTorch CUDA)
-ultralytics>=8.3.0
+# 许可证合规说明（2026-12-21 用户决定：商用/对外部署）：
+#   - 默认商用发布路径不安装 ultralytics（AGPL-3.0，legacy 非商用检测/SAM2 仅用于离线对照）；
+#     如需运行 legacy YOLOv8/SAM2 基线，请另行安装 requirements-legacy-noncommercial.txt 并切换非商用策略。
+#   - 其余默认依赖均为 MIT / BSD-3-Clause / Apache-2.0 可商用开源包。
 torch>=2.1.0
 rasterio>=1.4.0
 geopandas>=1.0.0

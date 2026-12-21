@@ -21,6 +21,7 @@ from shapely.ops import unary_union
 
 from src.core.raster.adapter import RasterioDatasetAdapter
 from src.core.preprocess.radiometric import calibrate_raw_array
+from src.engines.registry import BasePlugin, PluginMeta
 
 logger = logging.getLogger("WaterAnalysis")
 
@@ -61,7 +62,7 @@ class RegistrationResult:
     aligned_valid_mask_path: str = ""
 
 
-class SpatialRegistrator(ABC):
+class SpatialRegistrator(BasePlugin, ABC):
     name: str = "base"
     meta = None
 
@@ -142,6 +143,14 @@ class GridAlignRegistrator(SpatialRegistrator):
     """网格对齐：将待配准期重投影/重采样到基准期 CRS、分辨率与像元网格。"""
 
     name = "grid_only"
+    meta = PluginMeta(
+        name="grid_only",
+        category="registrator",
+        version="1.0.0",
+        commercial_allowed=True,
+        license_id="BSD-3-Clause (rasterio) / Apache-2.0 (OpenCV)",
+        enabled_by_default=True,
+    )
 
     def align(
         self,
@@ -244,6 +253,14 @@ class FeatureRegistrator(SpatialRegistrator):
     """网格对齐 + 陆域特征（AKAZE/ORB/SIFT）+ 4 自由度仿射 + 四重门禁 + 安全回退。"""
 
     name = "feature_akaze"
+    meta = PluginMeta(
+        name="feature_akaze",
+        category="registrator",
+        version="1.0.0",
+        commercial_allowed=True,
+        license_id="BSD-3-Clause (rasterio) / Apache-2.0 (OpenCV)",
+        enabled_by_default=True,
+    )
 
     def align(
         self,

@@ -6,15 +6,31 @@
 import gc
 import os
 import logging
+from pathlib import Path
 from typing import List, Dict, Any
 
 import pandas as pd
 import torch
 
 from src.water.water_analyzer import WaterAnalyzer
-from src.water.illegal_detector import IllegalDetector
 
 logger = logging.getLogger("WaterAnalysis")
+
+
+def discover_images(input_dir: str, patterns: List[str] = None, recursive: bool = False) -> List[Path]:
+    """按 glob patterns 发现影像文件；recursive=True 时递归子目录。"""
+    if patterns is None:
+        patterns = ["*.tif", "*.tiff"]
+    root = Path(input_dir)
+    if not root.exists():
+        return []
+    found = set()
+    for pattern in patterns:
+        iterator = root.rglob(pattern) if recursive else root.glob(pattern)
+        for p in iterator:
+            if p.is_file():
+                found.add(p)
+    return sorted(found)
 
 
 class BatchProcessor:
@@ -41,18 +57,20 @@ class BatchProcessor:
         patterns: List[str] = None,
         recursive: bool = False,
     ) -> List[Dict[str, Any]]:
-        """批量处理目录下所有影像文件"""
-        if patterns is None:
-            patterns = ["*.tif", "*.tiff"]
-
-        from src.utils.file_utils import get_all_images
-
-        images = get_all_images(input_dir)
+        """批量处理目录下所有影像文件（patterns/recursive 生效）。"""
+        images = discover_images(input_dir, patterns=patterns, recursive=recursive)
         logger.info(f"批量处理: 找到 {len(images)} 个影像文件")
 
         os.makedirs(self.output_dir, exist_ok=True)
-        # 预先只加载一次 YOLO 模型并在所有影像间共享
-        shared_detector = IllegalDetector(self.model_path)
+        from src.engines.registry import get_license_policy
+
+        commercial = get_license_policy() == "commercial_compliant"
+        shared_detector = None
+        if not commercial:
+            # 兼容旧非商用研究模式：共享单一 YOLO 模型实例；商用默认模式严禁加载 best.pt
+            from src.water.illegal_detector import IllegalDetector
+
+            shared_detector = IllegalDetector(self.model_path)
 
         results = []
         for i, img_path in enumerate(images):
@@ -66,7 +84,9 @@ class BatchProcessor:
                     water_method=self.water_method,
                     illegal_detector=shared_detector,
                 )
-                result = analyzer.analyze_single_image(img_path, visualize=False)
+                result = analyzer.analyze_single_image(
+                    str(img_path), visualize=False, run_illegal=not commercial
+                )
                 result["文件序号"] = i + 1
                 result["状态"] = "成功"
                 results.append(result)

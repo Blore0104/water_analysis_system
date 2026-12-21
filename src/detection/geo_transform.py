@@ -577,6 +577,13 @@ def extract_water_mask(
     img_mask = None
     brightness = None
 
+    # 商用合规策略：旧 CLI 路径也不得加载非商用 legacy 深度模型（LoveDA/SegFormer 等）
+    try:
+        from src.engines.registry import get_license_policy
+        commercial_mode = get_license_policy() == "commercial_compliant"
+    except Exception:
+        commercial_mode = True
+
     with rasterio.open(tif_path) as src:
         bands = _detect_band_types(src)
 
@@ -585,7 +592,8 @@ def extract_water_mask(
     has_alpha = bands['alpha'] is not None
 
     # ====== 高阶引擎路由 (WaterDetect 聚类 / RGB 深度分割) ======
-    if method in ("auto", "waterdetect_cluster") and has_nir and bands['green']:
+    # commercial_compliant 下禁止调用 legacy 非商用模型插件，直接走可商用物理指数阈值路径
+    if method in ("auto", "waterdetect_cluster") and has_nir and bands['green'] and not commercial_mode:
         try:
             from src.water.water_segmenter import WaterDetectClusterer
             clusterer = WaterDetectClusterer(reconnect_bridges=reconnect_bridges)
@@ -598,7 +606,7 @@ def extract_water_mask(
         except Exception as e:
             logger.warning(f"WaterDetect 聚类模式执行失败，回退至标准光谱阈值模式: {e}")
 
-    if method in ("auto", "rgb_deep_seg") and (not has_nir) and has_rgb:
+    if method in ("auto", "rgb_deep_seg") and (not has_nir) and has_rgb and not commercial_mode:
         try:
             from src.water.water_segmenter import RGBDeepWaterSegmenter
             seg = RGBDeepWaterSegmenter(reconnect_bridges=reconnect_bridges)
@@ -952,13 +960,13 @@ def extract_water_mask(
     elif quality['final_water_pct'] < 0.5:
         logger.warning(f"水域占比{quality['final_water_pct']:.1f}%过低，可能阈值偏高或影像无水")
 
-    # 置信度评估: 含SWIR的MNDWI > 含NIR的NDWI > 无NIR的RGB
+    # 置信度评估（仅规则自评，非实测精度）: 含SWIR的MNDWI > 含NIR的NDWI > 无NIR的RGB
     if quality['mode'] == 'MNDWI_SWIR':
         quality['confidence'] = '高'
-        quality['confidence_note'] = '含SWIR波段，MNDWI+AWEI多指数融合，精度最高'
+        quality['confidence_note'] = '规则自评置信度较高（非实测精度）：含SWIR波段，MNDWI+AWEI多指数融合'
     elif quality['mode'] == 'NDWI_NIR':
         quality['confidence'] = '高'
-        quality['confidence_note'] = '含NIR波段，标准NDWI，精度可靠'
+        quality['confidence_note'] = '规则自评置信度较高（非实测精度）：含NIR波段，标准NDWI'
     else:
         quality['confidence'] = '受限'
         quality['confidence_note'] = '无NIR波段，仅RGB，无法可靠区分绿色/富营养化水体与植被，建议提供含NIR的多光谱影像'

@@ -1,0 +1,147 @@
+# configs/algorithms.yaml —— V2 商用合规默认配置定稿（2026-12-21）
+# 默认发布路径全部使用可商用（MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0）组件；
+# legacy_*（非商用/AGPL）仅保留源码并默认禁用，commercial_compliant 模式下不可加载。
+system:
+  license_policy: "commercial_compliant"   # 默认商用合规模式！严禁加载非商用/AGPL插件
+  random_seed: 42
+  tile_size: 1024
+  tile_overlap: 128
+  max_vram_gb: 6.0
+  disclaimer_text: "本结果由遥感影像自动识别生成，仅为疑似问题线索，不构成违法认定，须经现场核查确认。"
+
+preprocess:
+  radiometric_calibration: "auto"
+  enable_cloud_mask: true
+  s2_scl_exclude_classes: [0, 1, 3, 8, 9, 10, 11]
+  cloud_buffer_pixels: 2
+  enable_pif_normalization: true
+
+registration:
+  default_plugin: "feature_akaze"          # BSD/Apache-2.0 可商用；可选 grid_only | feature_sift
+  transform_model: "affine_partial"        # 4自由度，防透视拉伸畸变
+  work_max_size: 2048
+  exclude_water_cloud_veg: true
+  ndvi_exclude_threshold: 0.45
+  lowe_ratio: 0.75
+  ransac_reproj_px: 2.0
+  gates:
+    max_rmse_px: 1.5
+    min_inliers: 30
+    min_inlier_ratio: 0.25
+    max_shift_m: 50.0
+    max_rotation_deg: 2.0
+    scale_bounds: [0.98, 1.02]
+  fallback_confidence_penalty: 0.35
+
+water_extraction:
+  default_multispectral_plugin: "ms_phys_gmm"    # BSD/MIT 自研物理定标+SCL+AWEI_nsh/sh+分块GMM（可商用）
+  default_rgb_plugin: "smp_rgb_water"            # MIT SMP U-Net/DeepLabV3+（无商用权重时自动回退 rgb_phys_morph）
+  min_area_m2: 500.0
+  min_area_pixels: 100
+  max_hole_area_m2: 200.0
+  subpixel_contour: true
+  prob_threshold: 0.45
+  ms_phys_gmm:
+    commercial_allowed: true
+    license_id: "BSD-3-Clause / MIT (Self-developed on scikit-learn & scipy)"
+    cluster_samples: 24000
+    cluster_components: 7
+    shadow_mode: "auto"
+    ndvi_guard_max: 0.20
+    low_water_ratio_otsu: 0.02
+    local_otsu_grid: 4
+  ms_phys_otsu:
+    commercial_allowed: true
+    license_id: "BSD-3-Clause"
+    low_water_ratio_otsu: 0.02
+    local_otsu_grid: 4
+  smp_ms_water:
+    commercial_allowed: true
+    license_id: "MIT (SMP) + CC-BY-4.0 (SSL4EO-S12)"
+    architecture: "unet"
+    encoder_name: "resnet50"
+    weights_id: "ssl4eo_s12_sen1floods11_unet"   # 仅允许 Sen1Floods11(CC-BY-4.0) + 自标数据微调
+    enabled: false                               # 权重入库后开启
+  smp_rgb_water:
+    commercial_allowed: true
+    license_id: "MIT (SMP) + BSD-3/Apache-2.0 (ImageNet Backbone)"
+    architecture: "unet"
+    encoder_name: "resnet34"
+    weights_id: null                             # 待商用合规RGB权重入库；为 null 时自动优雅回退 rgb_phys_morph
+    fallback_plugin: "rgb_phys_morph"
+  rgb_phys_morph:
+    commercial_allowed: true
+    license_id: "MIT / BSD-3-Clause (Self-developed numpy/scipy/scikit-image)"
+  # ---- 以下为保留但默认禁用的非商用 Legacy 插件 ----
+  legacy_rgb_deep_seg:
+    enabled: false                               # 商用默认禁用！
+    commercial_allowed: false
+    license_id: "NVIDIA-Source-NonCommercial + LoveDA-Academic-Only"
+    notice: "非商用/仅限科研对照，商用构建严禁启用"
+  legacy_rgb_loveda_segformer:
+    enabled: false
+    commercial_allowed: false
+    license_id: "NVIDIA-Source-NonCommercial + LoveDA-Academic-Only"
+    notice: "非商用/需授权，商用默认禁用"
+  legacy_waterdetect_gmm:
+    enabled: false
+    commercial_allowed: false
+    license_id: "License-unverified legacy baseline（非商用/需授权待核实）"
+    notice: "legacy 基线默认禁用，仅作离线对照"
+  legacy_sam2:
+    enabled: false
+    commercial_allowed: false
+    license_id: "AGPL-3.0 (Ultralytics SAM2 wrapper)"
+    notice: "非商用/需授权，商用默认禁用"
+
+shoreline:
+  transect_step_m: 50.0
+  transect_half_length_m: 100.0
+  max_transects: 2000
+  alert_shift_m: 10.0
+  include_island_interiors: true
+  prevent_centerline_crossing: true
+
+natural_fluctuation_filter:
+  enabled: true
+  plugin_name: "reach_bilateral_v2"
+  bilateral_sync_thresh: 0.68
+  shift_cv_max: 0.55
+  ribbon_compactness_max: 0.22
+  shoreline_contact_min: 0.60
+  natural_score_threshold: 0.60
+  jrc_gsw_occurrence_tif: null                   # 可选挂载 JRC GSW (CC BY 4.0)
+
+four_issues:
+  default_plugin: "multi_evidence_v2"
+  detector_backend: "rtdetr_apache"              # rtdetr_apache (Apache-2.0) | torchvision_detector (BSD-3) | none
+  min_clue_confidence: 0.35
+  pending_review_threshold: 0.45
+  refine_bbox_to_polygon: true
+  mgmt_buffer_m: 50.0
+  mgmt_estimate_notice: "估算范围（水域外扩 50 m 缓冲区），非法定河湖管理范围线，仅供参考。"
+  weights:
+    water_shoreline_change: 0.40
+    spectral_texture_change: 0.30
+    object_detector: 0.20                        # 无商用检测权重时自动重分配至前两项
+    worldcover_context: 0.10                     # 仅作辅助证据，无主证据时强制得分为0
+  # ---- 以下为保留但默认禁用的 AGPL Legacy 插件 ----
+  legacy_yolo_agpl:
+    enabled: false                               # 商用默认禁用（不购买 Ultralytics 商业授权）！
+    commercial_allowed: false
+    license_id: "AGPL-3.0 (Ultralytics YOLOv8)"
+    weights_path: "models/best.pt"
+    notice: "AGPL-3.0 需商业授权/开源传染，商用默认禁用，仅限离线Legacy基线回归对照"
+  legacy_yolo_illegal:
+    enabled: false
+    commercial_allowed: false
+    license_id: "AGPL-3.0 (Ultralytics YOLOv8)"
+    weights_path: "models/best.pt"
+    notice: "AGPL-3.0 需商业授权/开源传染，商用默认禁用"
+
+auxiliary_data:
+  admin_vector_path: null                        # 推荐挂载 geoBoundaries China ADM2/3 GeoJSON (CC BY 4.0)
+  admin_source_label: "无数据源"
+  mgmt_zone_vector_path: null                    # 本期无外部数据，走 mgmt_buffer_m 估算
+  worldcover_tif_path: null                      # 可选挂载 ESA WorldCover 2021 v200 (10m, CC BY 4.0)
+  water_ref_vector_path: null

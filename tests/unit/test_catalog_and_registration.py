@@ -376,3 +376,46 @@ def test_registration_fallback_grid_only_on_textureless(tmp_path):
         with rasterio.open(g.aligned_valid_mask_path) as vm:
             assert (vm.height, vm.width) == (ref.height, ref.width)
             assert set(np.unique(vm.read(1)).tolist()) <= {0, 1}
+
+
+def test_batch_discover_images_and_process_directory_patterns_recursive(tmp_path, monkeypatch):
+    from pathlib import Path as _Path
+    from src.detection.batch import BatchProcessor, discover_images
+
+    root = tmp_path / "imgs"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    for p in (root / "a.tif", root / "b.TIF", sub / "c.tif", root / "d.jp2", sub / "e.jp2"):
+        p.write_bytes(b"x")
+
+    found = discover_images(str(root), patterns=["*.tif"], recursive=False)
+    names = sorted(p.name for p in found)
+    assert "a.tif" in names and "b.TIF" in names or "b.tif" in names
+    assert "c.tif" not in names
+    found_rec = discover_images(str(root), patterns=["*.tif"], recursive=True)
+    assert {p.name for p in found_rec} >= {"a.tif", "b.TIF", "c.tif"} or {p.name for p in found_rec} >= {"a.tif", "b.tif", "c.tif"}
+    found_jp2 = discover_images(str(root), patterns=["*.jp2"], recursive=False)
+    assert {p.name for p in found_jp2} == {"d.jp2"}
+
+    # process_directory 真正使用 patterns/recursive（monkeypatch 掉重型分析器）
+    calls = []
+
+    class DummyAnalyzer:
+        def __init__(self, **kwargs):
+            pass
+
+        def analyze_single_image(self, path, **kwargs):
+            calls.append(_Path(path).name)
+            return {
+                "输入影像": path, "状态": "成功",
+                "水域分析": {"总水域数量": 0, "总水域面积_亩": 0.0},
+                "四乱检测": {"总检测数": 0, "涉水数量": 0},
+            }
+
+    monkeypatch.setattr("src.detection.batch.WaterAnalyzer", DummyAnalyzer)
+    bp = BatchProcessor(output_dir=str(tmp_path / "batch_out"))
+    bp.process_directory(str(root), patterns=["*.jp2"], recursive=False)
+    assert calls == ["d.jp2"]
+    calls.clear()
+    bp.process_directory(str(root), patterns=["*.tif"], recursive=True)
+    assert set(calls) == {"a.tif", "b.TIF", "c.tif"} or set(calls) == {"a.tif", "b.tif", "c.tif"}

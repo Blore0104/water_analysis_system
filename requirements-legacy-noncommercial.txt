@@ -1,0 +1,6 @@
+# Legacy 非商用/需授权依赖（默认商用构建不得安装）
+# 包含 Ultralytics（AGPL-3.0，YOLOv8/SAM2），仅用于离线 legacy 基线回归对照：
+#   pip install -r requirements-legacy-noncommercial.txt
+# 并在非商用研究策略下使用（严禁 commercial_compliant 商用发布默认路径依赖）。
+-r requirements.txt
+ultralytics>=8.3.0

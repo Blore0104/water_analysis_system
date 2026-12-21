@@ -27,7 +27,36 @@ from src.detection.batch import BatchProcessor
 
 
 def cmd_single(args):
-    """单期影像分析"""
+    """单期影像分析（默认 legacy 兼容路径；--export-eval-bundle/--water-plugin 或
+    --license-policy 触发商用合规新流水线，零 ultralytics 导入）。"""
+    plugin = getattr(args, "water_plugin", "auto") or "auto"
+    bundle = getattr(args, "export_eval_bundle", None)
+    policy = getattr(args, "license_policy", None)
+    if bundle or plugin != "auto" or policy:
+        from src.services.pipelines.water_pipeline import run_commercial_single
+
+        if plugin == "auto" and getattr(args, "water_method", "auto") in (
+            "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg"
+        ):
+            plugin = args.water_method
+        out_dir = args.output
+        if bundle and (not out_dir or out_dir == "data/output"):
+            out_dir = bundle
+        res = run_commercial_single(
+            args.input,
+            output_dir=out_dir,
+            eval_bundle_dir=bundle,
+            plugin_name=plugin,
+            license_policy=policy,
+        )
+        stats = res.get("stats", {})
+        print(f"商用合规单期分析完成: 图斑 {stats.get('总水域数量', 0)} 个, "
+              f"总面积 {stats.get('总水域面积_m2', 0):.2f} m², 插件={res.get('plugin_name')}")
+        print(f"输出目录: {out_dir}")
+        if bundle:
+            print(f"评测产物包: {bundle}")
+        return res
+
     analyzer = WaterAnalyzer(
         model_path=args.model,
         output_dir=args.output,
@@ -129,6 +158,12 @@ def main():
     p_single.add_argument("--no-water", action="store_true", help="跳过水域提取")
     p_single.add_argument("--no-illegal", action="store_true", help="跳过四乱检测")
     p_single.add_argument("--no-viz", action="store_true", help="跳过可视化")
+    p_single.add_argument("--water-plugin", default="auto",
+                          help="商用合规插件名 (auto/ms_phys_gmm/ms_phys_otsu/smp_rgb_water/rgb_phys_morph)")
+    p_single.add_argument("--export-eval-bundle", default=None, metavar="BUNDLE_DIR",
+                          help="导出 QA 离线评测产物包（water_mask.tif/valid_mask.tif/water_bodies.geojson/run_manifest.json）")
+    p_single.add_argument("--license-policy", default=None,
+                          help="许可证策略 (默认读取 configs/algorithms.yaml: commercial_compliant)")
     p_single.set_defaults(func=cmd_single)
 
     # ---- compare ----
