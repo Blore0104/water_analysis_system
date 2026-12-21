@@ -23,7 +23,7 @@ from src.domain.water_metrics.schema import (
     export_fields_map_csv,
 )
 from src.services.export.change_archive import change_shapefile_safe_gdf, write_change_layers
-from src.services.export.water_archive import shapefile_safe_gdf
+from src.services.export.water_archive import shapefile_safe_gdf, truncate_gdf_text_columns
 
 SHORELINE_SHAPE_MAP = {
     "water_id": "water_id", "name": "name", "period": "period",
@@ -288,6 +288,8 @@ def _write_vector_bundle(gdf: gpd.GeoDataFrame, out_dir: str, prefix: str,
         try:
             cols = [c for c in shape_map if c in g.columns]
             safe = g[cols + ["geometry"]].copy().rename(columns={c: shape_map[c] for c in cols})
+            # DBF 文本字段 <=254 bytes 安全截断（完整内容保留在 GPKG/GeoJSON/CSV）
+            safe = truncate_gdf_text_columns(safe, 254)
             shp = str(out / f"{prefix}.shp")
             safe.to_file(shp, driver="ESRI Shapefile", encoding="utf-8")
             with open(str(out / f"{prefix}.cpg"), "w", encoding="ascii") as f:

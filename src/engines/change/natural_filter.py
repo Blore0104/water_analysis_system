@@ -107,6 +107,12 @@ class NaturalFluctuationFilter:
             area = float(g_utm.area)
             perim = float(g_utm.length)
             compactness = (4.0 * math.pi * area / (perim ** 2)) if perim > 0 else 1.0
+            try:
+                mbr = g_utm.minimum_rotated_rectangle
+                mbr_area = float(mbr.area) if (mbr is not None and not mbr.is_empty) else area
+                rectangularity = area / max(mbr_area, 1e-9)
+            except Exception:
+                rectangularity = 0.0
             parts: List[str] = []
             score = 0.0
 
@@ -176,13 +182,33 @@ class NaturalFluctuationFilter:
             ndbi_after = float(row.get("ndbi_after") or 0.0)
             bsi_after = float(row.get("bsi_after") or 0.0)
             brightness_after = float(row.get("brightness_after") or 0.0)
-            if (
-                (ndbi_after >= 0.02 and ndbi >= 0.12)
-                or (bsi_after >= 0.12 and bsi >= 0.12)
-                or (brightness_after >= 0.32 and bright >= 0.15)
-                or bool(row.get("has_artificial_target", False))
-            ):
-                veto = True
+            has_artificial_target = bool(row.get("has_artificial_target", False))
+            code_for_veto = str(row.get("change_code", row.get("change_type", "")))
+            loss_like = code_for_veto in ("water_loss", "encroachment_water", "shoreline_retreat_alert")
+            if loss_like:
+                # 水→裸露泥滩/沙洲天然满足 NDBI 由强负升至弱正，不能仅凭 ΔNDBI 触发硬化否决；
+                # 必须同时满足几何规则非细长贴岸条带 + 后期高绝对亮度/高硬化指数（真实人工构筑物）。
+                bilateral_high = sync >= cfg.bilateral_sync_thresh
+                slender_shore_strip = compactness < 0.08
+                joint_geom = bool(rectangularity >= 0.55 and compactness >= 0.12)
+                joint_spectral = bool(
+                    brightness_after >= 0.26
+                    and ndbi_after >= 0.14
+                    and (ndbi >= 0.12 or bright >= 0.15 or bsi >= 0.12)
+                )
+                if (bilateral_high and slender_shore_strip) or not joint_geom:
+                    # 双岸对称退水细长条带 / 非规则几何：仅检测器明确人工目标时否决
+                    veto = has_artificial_target
+                else:
+                    veto = bool(has_artificial_target or joint_spectral)
+            else:
+                veto = bool(
+                    (ndbi_after >= 0.02 and ndbi >= 0.12)
+                    or (bsi_after >= 0.12 and bsi >= 0.12)
+                    or (brightness_after >= 0.32 and bright >= 0.15)
+                    or has_artificial_target
+                )
+            if veto:
                 score = min(score, 0.35)
                 parts.append("检测到人工硬化/构筑物特征，触发一票否决")
             natural = bool(score >= cfg.natural_score_threshold and not veto)

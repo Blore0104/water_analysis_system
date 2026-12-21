@@ -264,6 +264,11 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
             ndbi_after = _f("ndbi_after")
             bsi_after = _f("bsi_after")
             brightness_after = _f("brightness_after")
+            # 核心区（去边缘环）统计用于区分规则均匀亮屋顶与内部破碎纹理堆料
+            roughness_core = _f("roughness_core_after", roughness_after)
+            brightness_core = _f("brightness_core_after", brightness_after)
+            ndbi_core = _f("ndbi_core_after", ndbi_after)
+            bsi_core = _f("bsi_core_after", bsi_after)
             spectral_strength = _f("spectral_delta_strength")
             is_loss = code in ("water_loss", "encroachment_water", "shoreline_retreat_alert")
             is_gain = code == "water_gain"
@@ -273,12 +278,51 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
             e_spectral = float(np.clip(
                 max(spectral_strength, abs(d_bsi) / 0.20, abs(d_ndbi) / 0.20, abs(d_bright) / 0.15), 0.0, 1.0
             ))
-            hardening = bool(
-                (ndbi_after >= 0.02 and d_ndbi >= 0.12)
-                or (bsi_after >= 0.12 and d_bsi >= 0.12 and rectangularity >= 0.45)
-                or (brightness_after >= 0.32 and d_bright >= 0.15 and rectangularity >= 0.45)
+            regular_geom = bool(rectangularity >= 0.55 and compactness >= 0.12)
+            roof_uniform = bool(roughness_core <= 0.25)
+            # 规则亮色均匀屋顶（高亮跃升 + 高 NDBI/核心区均匀 + 高矩形度）
+            bright_regular_roof = bool(
+                regular_geom
+                and roof_uniform
+                and brightness_after >= 0.26 and brightness_core >= 0.25
+                and ndbi_after >= 0.12 and ndbi_core >= 0.10
+                and (d_bright >= 0.12 or d_ndbi >= 0.10)
             )
-            roughness_high = bool(roughness_after >= 0.25 or delta_roughness >= 0.12)
+            # 水→裸露泥滩/沙洲天然满足 ΔNDBI>0.12，仅靠 ΔNDBI 不得判为人工硬化；
+            # 对水体减少/岸线退缩图斑要求几何规则 + 后期高绝对亮度 + 高 NDBI 联合严门禁。
+            loss_hardening = bool(
+                regular_geom
+                and brightness_after >= 0.26 and brightness_core >= 0.26
+                and ndbi_after >= 0.14 and ndbi_core >= 0.12
+                and (d_ndbi >= 0.12 or d_bright >= 0.15 or d_bsi >= 0.12)
+            )
+            if is_loss:
+                hardening = bool(bright_regular_roof or loss_hardening)
+            else:
+                hardening = bool(
+                    bright_regular_roof
+                    or (ndbi_after >= 0.02 and d_ndbi >= 0.12)
+                    or (bsi_after >= 0.12 and d_bsi >= 0.12 and rectangularity >= 0.45)
+                    or (brightness_after >= 0.32 and d_bright >= 0.15 and rectangularity >= 0.45)
+                )
+            # 乱堆纹理：以核心区粗糙度为准，避免规则建筑边缘梯度环误判为堆料
+            roughness_high = bool(
+                roughness_core >= 0.20
+                or (delta_roughness >= 0.12 and roughness_core >= 0.08)
+            )
+            # 显著建筑/裸土光谱支撑（用于过滤纯边界抖动微碎斑）
+            artificial_support = bool(
+                hardening
+                or roughness_high
+                or (bsi_after >= 0.12 and d_bsi >= 0.10)
+                or (brightness_after >= 0.26 and d_bright >= 0.12)
+                or (ndbi_after >= 0.14 and d_ndbi >= 0.12)
+            )
+            tiny_boundary_jitter = bool(
+                area_m2 < float(cfg.get("tiny_noise_area_m2", 500.0))
+                and compactness < 0.35
+                and not artificial_support
+            )
             # 主证据得分：水/光谱两类主证据按可用强度归一（无检测权重时不会出现光谱单证据永远低于阈值的死区）
             denom = max(w_water + w_spec, 1e-9)
             if e_water > 0 and e_spectral > 0:
@@ -316,6 +360,15 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 change_status = "疑似水位波动"
                 evidence_parts.append(f"自然波动评分 {natural_score:.2f}：{natural_basis or '对称水位波动特征'}")
                 evidence_parts.append("归类疑似季节性水位波动，不参与四乱定性")
+            elif tiny_boundary_jitter:
+                siluan_cn, siluan_en = "无", "none"
+                change_type = str(r.get("change_code") or r.get("change_type") or "spectral_change")
+                change_type_cn = "微小贴岸边界抖动（忽略）"
+                change_status = "微小碎斑（忽略）"
+                evidence_parts.append(
+                    f"微小贴岸碎斑（面积 {area_m2:.1f} m²，紧致度 {compactness:.2f}）"
+                    f"且无显著建筑/裸土光谱支撑，按两期水体边界抖动噪点归为无"
+                )
             else:
                 if not near and is_spectral:
                     siluan_cn, siluan_en = "无", "none"
@@ -327,7 +380,7 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                     siluan_cn, siluan_en = _FOUR_CN["construction"], "construction"
                 elif is_loss:
                     siluan_cn, siluan_en = _FOUR_CN["occupation"], "occupation"
-                elif roughness_high:
+                elif roughness_high and not (roof_uniform and regular_geom):
                     siluan_cn, siluan_en = _FOUR_CN["piling"], "piling"
                 elif d_bsi >= 0.10 and e_spectral >= 0.50:
                     siluan_cn, siluan_en = _FOUR_CN["mining"], "mining"

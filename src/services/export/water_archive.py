@@ -23,11 +23,43 @@ from src.domain.water_metrics.schema import (
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
+def truncate_utf8_bytes(value: str, max_bytes: int = 254) -> str:
+    """按 UTF-8 字节长度安全截断字符串，不切断多字节字符。"""
+    if not isinstance(value, str):
+        return value
+    raw = value.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return value
+    cut = raw[:max_bytes]
+    while cut:
+        try:
+            return cut.decode("utf-8")
+        except UnicodeDecodeError:
+            cut = cut[:-1]
+    return ""
+
+
+def truncate_gdf_text_columns(gdf: gpd.GeoDataFrame, max_bytes: int = 254) -> gpd.GeoDataFrame:
+    """Shapefile/DBF 导出前将超长字符串列按 UTF-8 <= max_bytes 安全截断。"""
+    import pandas as pd
+
+    out = gdf.copy()
+    for col in out.columns:
+        if col == "geometry":
+            continue
+        if pd.api.types.is_string_dtype(out[col].dtype) or out[col].dtype == object:
+            out[col] = out[col].map(
+                lambda v: truncate_utf8_bytes(v, max_bytes) if isinstance(v, str) else v
+            )
+    return out
+
+
 def shapefile_safe_gdf(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """按 CTO §4.1 ≤10 字节短名映射导出 Shapefile 列（仅标准字段）。"""
     cols = [c for c in SHAPEFILE_FIELD_MAP if c in gdf.columns]
     out = gdf[cols + ["geometry"]].copy()
     out = out.rename(columns={c: SHAPEFILE_FIELD_MAP[c] for c in cols})
+    out = truncate_gdf_text_columns(out, 254)
     if out.crs is None:
         out = out.set_crs("EPSG:4326")
     return out

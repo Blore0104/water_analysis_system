@@ -11,7 +11,6 @@ import numpy as np
 from shapely.ops import unary_union
 
 from src.core.geo.metrics import GeoMetricEngine
-from src.domain.water_metrics.schema import TYPE_CN_MAP
 
 
 def _pick_column(gdf: gpd.GeoDataFrame, candidates) -> Optional[str]:
@@ -272,6 +271,9 @@ def attach_reference_water_names(
             raw_t = str(ref.iloc[best_j].get(type_col, "") or "").strip()
             mapped = _map_water_type(raw_t)
             if mapped:
+                # 函数内延迟导入，避免 aux_layers -> domain.water_metrics.__init__ -> vectorizer 循环导入
+                from src.domain.water_metrics.schema import TYPE_CN_MAP
+
                 out.at[out.index[idx], "water_type"] = mapped
                 out.at[out.index[idx], "water_type_cn"] = TYPE_CN_MAP.get(mapped, "其他")
                 out.at[out.index[idx], "type_source"] = "reference"

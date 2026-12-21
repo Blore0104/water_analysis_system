@@ -223,8 +223,13 @@ def export_change_fields_map_csv(path: str) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["standard_name", "shapefile_name", "byte_len", "within_10_bytes"])
+        w.writerow(["standard_name", "shapefile_name", "byte_len", "within_10_bytes", "note"])
         for std, short in CHANGE_SHAPEFILE_FIELD_MAP.items():
             blen = len(short.encode("utf-8"))
-            w.writerow([std, short, blen, "true" if blen <= 10 else "false"])
+            note = (
+                "Shapefile DBF 文本字段按 UTF-8 截断至 <=254 bytes；完整内容见 GPKG/GeoJSON/CSV/SQLite/Excel"
+                if std in ("evidence_chain", "change_desc", "location_desc", "scope_notice")
+                else ""
+            )
+            w.writerow([std, short, blen, "true" if blen <= 10 else "false", note])
     return str(path)

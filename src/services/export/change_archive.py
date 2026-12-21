@@ -24,6 +24,7 @@ from src.services.export.water_archive import (
     _write_mask_tif,
     _write_prob_tif,
     export_water_archive,
+    truncate_gdf_text_columns,
 )
 
 
@@ -31,6 +32,8 @@ def change_shapefile_safe_gdf(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     cols = [c for c in CHANGE_SHAPEFILE_FIELD_MAP if c in gdf.columns]
     out = gdf[cols + ["geometry"]].copy()
     out = out.rename(columns={c: CHANGE_SHAPEFILE_FIELD_MAP[c] for c in cols})
+    # DBF 文本字段上限 254 bytes：安全截断避免 GDAL 告警；完整内容保留在 GPKG/GeoJSON/CSV/SQLite/Excel
+    out = truncate_gdf_text_columns(out, 254)
     if out.crs is None:
         out = out.set_crs("EPSG:4326")
     return out

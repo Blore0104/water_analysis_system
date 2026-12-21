@@ -117,6 +117,7 @@ four_issues:
   detector_backend: "rtdetr_apache"              # rtdetr_apache (Apache-2.0) | torchvision_detector (BSD-3) | none
   min_clue_confidence: 0.35
   pending_review_threshold: 0.45
+  tiny_noise_area_m2: 500.0                      # 贴岸微碎斑面积阈值：无建筑/裸土光谱支撑时归为边界抖动噪点
   refine_bbox_to_polygon: true
   mgmt_buffer_m: 50.0
   mgmt_estimate_notice: "估算范围（水域外扩 50 m 缓冲区），非法定河湖管理范围线，仅供参考。"

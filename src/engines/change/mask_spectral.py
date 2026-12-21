@@ -11,7 +11,7 @@ import rasterio
 from pyproj import Transformer
 from rasterio import features
 from rasterio.windows import Window, from_bounds
-from scipy.ndimage import binary_dilation, gaussian_filter
+from scipy.ndimage import binary_dilation, binary_erosion, binary_opening, gaussian_filter
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.ops import transform as shapely_transform
 from shapely.validation import make_valid
@@ -28,6 +28,7 @@ RAW_CHANGE_COLUMNS = [
     "mean_delta_brightness", "mean_delta_ndvi", "mean_delta_mndwi",
     "mean_delta_ndbi", "mean_delta_bsi", "roughness_after", "delta_roughness",
     "brightness_after", "ndbi_after", "bsi_after",
+    "roughness_core_after", "brightness_core_after", "ndbi_core_after", "bsi_core_after",
     "spectral_delta_strength", "water_evidence", "geometry",
 ]
 
@@ -156,6 +157,8 @@ class MaskSpectralChangeDetector(ChangeDetectorPlugin):
             "mean_delta_ndbi": 0.0, "mean_delta_bsi": 0.0,
             "roughness_after": 0.0, "delta_roughness": 0.0,
             "brightness_after": 0.0, "ndbi_after": 0.0, "bsi_after": 0.0,
+            "roughness_core_after": 0.0, "brightness_core_after": 0.0,
+            "ndbi_core_after": 0.0, "bsi_core_after": 0.0,
         }
         if not maps:
             return result
@@ -175,6 +178,10 @@ class MaskSpectralChangeDetector(ChangeDetectorPlugin):
                                    transform=local_tr, fill=0, dtype=np.uint8) > 0
             if not m.any():
                 return result
+            # 核心区（内缩 1 像元）用于区分规则均匀亮屋顶与内部破碎纹理堆料，排除边缘梯度环干扰
+            core = binary_erosion(m, structure=np.ones((3, 3), dtype=bool), iterations=1)
+            if int(core.sum()) < max(4, int(0.2 * int(m.sum()))):
+                core = m
             for name in ("delta_brightness", "delta_ndvi", "delta_mndwi", "delta_ndbi",
                          "delta_bsi", "delta_roughness"):
                 if name in maps:
@@ -182,7 +189,9 @@ class MaskSpectralChangeDetector(ChangeDetectorPlugin):
             for name in ("roughness", "brightness", "ndbi", "bsi"):
                 key = name + "_after" if name != "roughness" else "roughness_after"
                 if key in maps:
-                    result[key] = float(np.mean(maps[key][r0:r1, c0:c1][m]))
+                    block = maps[key][r0:r1, c0:c1]
+                    result[key] = float(np.mean(block[m]))
+                    result[key.replace("_after", "_core_after")] = float(np.mean(block[core]))
                 if name == "roughness" and "delta_roughness" in maps:
                     result["delta_roughness"] = float(np.mean(maps["delta_roughness"][r0:r1, c0:c1][m]))
         except Exception:
@@ -227,20 +236,28 @@ class MaskSpectralChangeDetector(ChangeDetectorPlugin):
             water_diff_any = loss | gain
 
             dmap = _diff_maps(maps_by_period[i], maps_by_period[j])
-            spec_changed = np.zeros((h, w), dtype=bool)
+            # 主光谱/亮度变化核（不含粗糙度）
+            non_rough_changed = np.zeros((h, w), dtype=bool)
             if "delta_mndwi" in dmap:
-                spec_changed |= np.abs(dmap["delta_mndwi"]) >= cfg.spectral_mndwi_delta
+                non_rough_changed |= np.abs(dmap["delta_mndwi"]) >= cfg.spectral_mndwi_delta
             if "delta_ndvi" in dmap:
-                spec_changed |= np.abs(dmap["delta_ndvi"]) >= cfg.spectral_ndvi_delta
+                non_rough_changed |= np.abs(dmap["delta_ndvi"]) >= cfg.spectral_ndvi_delta
             if "delta_brightness" in dmap:
-                spec_changed |= np.abs(dmap["delta_brightness"]) >= cfg.spectral_brightness_delta
+                non_rough_changed |= np.abs(dmap["delta_brightness"]) >= cfg.spectral_brightness_delta
             if "delta_bsi" in dmap:
-                spec_changed |= np.abs(dmap["delta_bsi"]) >= cfg.spectral_bsi_delta
-            if "delta_roughness" in dmap:
-                spec_changed |= np.abs(dmap["delta_roughness"]) >= cfg.texture_delta
-            spec_changed &= joint_valid
+                non_rough_changed |= np.abs(dmap["delta_bsi"]) >= cfg.spectral_bsi_delta
+            non_rough_changed &= joint_valid
             if water_diff_any.any():
-                spec_changed &= ~binary_dilation(water_diff_any, iterations=1)
+                non_rough_changed &= ~binary_dilation(water_diff_any, iterations=1)
+
+            spec_changed = non_rough_changed.copy()
+            if "delta_roughness" in dmap:
+                # 粗糙度仅在存在显著亮度/光谱/BSI/NDBI 像元级变化的位置生效；
+                # 开运算剔除亮色规则建筑外围单圈梯度光晕，避免膨胀多边形并抬高内部粗糙度
+                rough_changed = np.abs(dmap["delta_roughness"]) >= cfg.texture_delta
+                rough_changed = binary_opening(rough_changed, structure=np.ones((3, 3), dtype=bool))
+                spec_changed |= rough_changed & non_rough_changed
+            spec_changed &= joint_valid
 
             pair_mask = (water_diff_any | spec_changed) & joint_valid
             change_mask_union |= pair_mask.astype(np.uint8)

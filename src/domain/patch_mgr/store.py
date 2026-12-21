@@ -212,9 +212,9 @@ class PatchStore:
         old_code = normalize_review_status(cur.get("review_status", "pending_review"))
         new_code = normalize_review_status(new_status)
         if new_code == old_code:
-            raise ValueError(f"非法复核流转：状态未变化（{old_code}）")
+            raise ValueError(f"不允许的复核状态流转：状态未变化（{old_code}）")
         if new_code not in ALLOWED_TRANSITIONS.get(old_code, set()):
-            raise ValueError(f"非法复核流转：{old_code} -> {new_code} 不被允许")
+            raise ValueError(f"不允许的复核状态流转：{old_code} -> {new_code} 不被允许")
         now = datetime.now().isoformat(timespec="seconds")
         try:
             log = json.loads(cur.get("review_log_json") or "[]")
