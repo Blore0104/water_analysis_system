@@ -430,9 +430,9 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 "disclaimer": DISCLAIMER_TEXT,
                 "evidence_chain_json": json.dumps(evidence_parts, ensure_ascii=False),
                 "geometry": geom,
-                "_period_from": int(r.get("period_from", 0) or 0),
-                "_period_to": int(r.get("period_to", 1) or 1),
-                "_pair_index": int(r.get("pair_index", 0) or 0),
+                "period_from": int(r.get("period_from", 0) or 0),
+                "period_to": int(r.get("period_to", 1) or 1),
+                "pair_index": int(r.get("pair_index", 0) or 0),
             })
             for old, new in CHANGE_LEGACY_ALIASES.items():
                 row[old] = row.get(new)
@@ -443,7 +443,7 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
         # 确定性排序与编号
         rows.sort(key=lambda x: (
             str(x.get("prev_image_time") or ""), str(x.get("curr_image_time") or ""),
-            x["_period_from"], x["_period_to"], -float(x["change_area_m2"]),
+            x["period_from"], x["period_to"], -float(x["change_area_m2"]),
             float(x["center_lon"]), float(x["center_lat"]),
         ))
         entities: List[Dict[str, Any]] = []
@@ -474,8 +474,4 @@ class MultiEvidenceFourIssuesClassifier(FourIssuesClassifier):
                 row[old] = row.get(new)
 
         gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
-        # 清理临时排序列
-        for col in ("_period_from", "_period_to", "_pair_index"):
-            if col in gdf.columns:
-                gdf = gdf.drop(columns=[col])
         return gdf

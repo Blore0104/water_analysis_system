@@ -19,7 +19,7 @@ class WaterExtractConfig:
     min_area_m2: float = 500.0
     min_area_pixels: int = 100
     max_hole_area_m2: float = 200.0
-    subpixel_contour: bool = True
+    subpixel_contour: bool = False   # 未实装 Marching Squares 亚像元外轮廓，默认关闭并如实记录
     cluster_samples: int = 24000
     cluster_components: int = 7
     shadow_mode: str = "auto"

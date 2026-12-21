@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import geopandas as gpd
 import numpy as np
+import rasterio
 
 from src.core.catalog.image_catalog import ImageCatalog
 from src.core.preprocess.registration import (
@@ -18,7 +19,9 @@ from src.core.preprocess.registration import (
     RegistrationResult,
 )
 from src.core.raster.adapter import RasterioDatasetAdapter
+from src.domain.patch_mgr.store import PatchStore
 from src.domain.shoreline.analyzer import analyze_shoreline_series, make_pair_transects
+from src.domain.water_metrics.schema import MGMT_ESTIMATE_NOTICE
 from src.domain.water_metrics.vectorizer import WaterVectorizer
 from src.engines.change.base import ChangeDetectConfig
 from src.engines.change.mask_spectral import RAW_CHANGE_COLUMNS
@@ -26,6 +29,14 @@ from src.engines.four_issues.base import AuxiliaryDataSources
 from src.engines.registry import default_registry
 from src.engines.water.base import water_config_from_dict
 from src.services.export.change_archive import export_change_eval_bundle
+from src.services.export.deliverables import export_change_excel, export_multi_vectors
+from src.services.report.maps import (
+    plot_image_compare,
+    plot_patch_comparison,
+    plot_shoreline_change_map,
+    plot_water_change_map,
+)
+from src.services.report.report_builder import build_change_report
 
 logger = logging.getLogger("WaterAnalysis")
 
@@ -132,6 +143,8 @@ def run_multi_period(
     reg_cfg = _registration_config(cfg)
 
     bundle_files: Dict[str, Any] = {}
+    deliverable_files: Dict[str, Any] = {}
+    page_title = "多期变化与河湖四乱疑似线索分析报告"
     try:
         ref_adapter = RasterioDatasetAdapter(image_paths[0])
         adapters.append(ref_adapter)
@@ -201,10 +214,23 @@ def run_multi_period(
         n = len(adapters)
         h, w = int(ref_adapter.height), int(ref_adapter.width)
         joint_valid = np.ones((h, w), dtype=bool)
-        for res in extract_results:
+        period_valid_masks = []
+        for i, res in enumerate(extract_results):
             vm = np.asarray(res.valid_mask, dtype=bool)
-            if vm.shape == (h, w):
-                joint_valid &= vm
+            if vm.shape != (h, w):
+                vm = np.ones((h, w), dtype=bool)
+            rr = reg_results[i] if i < len(reg_results) else None
+            side_path = getattr(rr, "aligned_valid_mask_path", "") if rr is not None else ""
+            if side_path and os.path.exists(side_path):
+                try:
+                    with rasterio.open(side_path) as vsrc:
+                        side = vsrc.read(1) > 0
+                    if side.shape == (h, w):
+                        vm = vm & side
+                except Exception:
+                    pass
+            period_valid_masks.append(vm)
+            joint_valid &= vm
 
         # ---------- 模块六：岸线变化分析 ----------
         shore_cfg = cfg.get("shoreline", {}) or {}
@@ -229,7 +255,7 @@ def run_multi_period(
                 "adapter": adapter,
                 "record": records[i],
                 "water_mask": res.mask,
-                "valid_mask": res.valid_mask,
+                "valid_mask": period_valid_masks[i],
                 "prob": res.prob,
                 "water_gdf": water_gdfs[i],
             })
@@ -302,6 +328,151 @@ def run_multi_period(
                                   geometry="geometry", crs="EPSG:4326")
         )
 
+        # ---------- 模块十：每个疑似四乱图斑前后期局部影像对比切片 ----------
+        snapshots_meta = []
+        if changes_gdf is not None and len(changes_gdf) > 0:
+            snap_dir = os.path.join(output_dir, "change_snapshots")
+            for idx, row in changes_gdf.iterrows():
+                if str(row.get("siluan_type_en", "none")) not in four_classes:
+                    continue
+                pf = int(row.get("period_from", 0) or 0)
+                pt = int(row.get("period_to", len(adapters) - 1) or (len(adapters) - 1))
+                pf = max(0, min(pf, len(adapters) - 1))
+                pt = max(0, min(pt, len(adapters) - 1))
+                res_crop = plot_patch_comparison(
+                    adapters[pf], adapters[pt], row.geometry, snap_dir,
+                    str(row.get("patch_id", f"patch_{idx}")),
+                    title=f"{row.get('patch_id', '')} {row.get('siluan_type', '')} {row.get('change_type_cn', '')}",
+                    margin_m=40.0,
+                )
+                def _rel(p):
+                    return os.path.relpath(p, output_dir).replace("\\", "/") if p else ""
+                changes_gdf.at[idx, "compare_img_path"] = _rel(res_crop.get("compare", ""))
+                changes_gdf.at[idx, "before_img_path"] = _rel(res_crop.get("before", ""))
+                changes_gdf.at[idx, "after_img_path"] = _rel(res_crop.get("after", ""))
+                changes_gdf.at[idx, "compare_error"] = str(res_crop.get("error", "") or "")
+                if res_crop.get("compare"):
+                    snapshots_meta.append((
+                        f"{row.get('patch_id', '')} {row.get('siluan_type', '')}（置信度 {row.get('confidence', '')}）",
+                        res_crop["compare"],
+                    ))
+            four_gdf = changes_gdf[changes_gdf["siluan_type_en"].isin(four_classes)].copy()
+
+        # ---------- 模块八：变化图斑台账 SQLite / GeoPackage ----------
+        patch_db_path = os.path.join(output_dir, "patch_ledger.sqlite")
+        patch_gpkg_path = os.path.join(output_dir, "change_patches_ledger.gpkg")
+        try:
+            with PatchStore(patch_db_path) as store:
+                store.upsert_gdf(changes_gdf)
+                store.export_gpkg(patch_gpkg_path)
+                deliverable_files["patch_ledger_sqlite"] = patch_db_path
+                deliverable_files["patch_ledger_gpkg"] = patch_gpkg_path
+        except Exception as e:
+            logger.warning(f"图斑台账落库跳过: {e}")
+
+        # ---------- 模块九：多格式成果矢量与 Excel ----------
+        try:
+            deliverable_files.update(export_multi_vectors(
+                output_dir, changes_gdf, four_gdf, shorelines_all, transects_gdf
+            ))
+        except Exception as e:
+            logger.warning(f"多期矢量导出跳过: {e}")
+
+        # ---------- 模块十：专题图 / 对比图 ----------
+        map_paths = []
+        try:
+            p_cmp = plot_image_compare(
+                adapters[0], adapters[-1],
+                os.path.join(output_dir, "change_comparison_map.png"),
+                label1=f"前期 {records[0].image_time or ''}".strip(),
+                label2=f"后期 {records[-1].image_time or ''}".strip(),
+                title="多期影像变化对比图",
+                change_gdf=changes_gdf,
+                water_gdf1=water_gdfs[0],
+                water_gdf2=water_gdfs[-1],
+            )
+            map_paths.append(("多期影像变化对比图", p_cmp))
+        except Exception as e:
+            logger.warning(f"多期影像对比图跳过: {e}")
+        try:
+            new_gdf = changes_gdf[changes_gdf["change_code"] == "water_gain"] if changes_gdf is not None and len(changes_gdf) > 0 and "change_code" in changes_gdf.columns else None
+            lost_gdf = changes_gdf[changes_gdf["change_code"] == "water_loss"] if changes_gdf is not None and len(changes_gdf) > 0 and "change_code" in changes_gdf.columns else None
+            # classifier 输出的 change_type 即编码（water_loss/water_gain/spectral_change）
+            if new_gdf is None or len(new_gdf) == 0:
+                new_gdf = changes_gdf[changes_gdf["change_type"] == "water_gain"] if changes_gdf is not None and len(changes_gdf) > 0 else None
+            if lost_gdf is None or len(lost_gdf) == 0:
+                lost_gdf = changes_gdf[changes_gdf["change_type"] == "water_loss"] if changes_gdf is not None and len(changes_gdf) > 0 else None
+            p_chg = plot_water_change_map(
+                adapters[-1], os.path.join(output_dir, "water_change_map.png"),
+                stable_gdf=water_gdfs[-1], new_gdf=new_gdf, lost_gdf=lost_gdf,
+                title="水域变化专题图（新增 / 缩减 / 稳定水体）",
+            )
+            map_paths.append(("水域变化专题图", p_chg))
+        except Exception as e:
+            logger.warning(f"水域变化专题图跳过: {e}")
+        try:
+            p_shore = plot_shoreline_change_map(
+                adapters[0], os.path.join(output_dir, "shoreline_change_map.png"),
+                shorelines_all, transects_gdf, title="岸线变化专题图（多期岸线 + 进退断面）",
+            )
+            map_paths.append(("岸线变化专题图", p_shore))
+        except Exception as e:
+            logger.warning(f"岸线变化专题图跳过: {e}")
+        deliverable_files["maps"] = {t: p for t, p in map_paths}
+
+        # ---------- 模块九：多期 Excel（多 Sheet） ----------
+        official_scope = bool(scope_vector)
+        scope_notice = (
+            "已接入外部法定河湖管理范围矢量（来源：外部矢量）" if official_scope
+            else MGMT_ESTIMATE_NOTICE.format(buffer_m=(int(buffer_m) if float(buffer_m).is_integer() else buffer_m))
+        )
+        try:
+            excel_path = export_change_excel(
+                changes_gdf, four_gdf, pair_summaries, shoreline_stats,
+                os.path.join(output_dir, "change_analysis_summary.xlsx"),
+                context={
+                    "admin_source_label": label,
+                    "scope_notice": scope_notice,
+                    "buffer_m": buffer_m,
+                    "dataset_info": dataset_info,
+                    "license_policy": registry.license_policy,
+                    "registry_plugins": registry.snapshot().get("plugins", []),
+                },
+            )
+            deliverable_files["excel"] = excel_path
+        except Exception as e:
+            logger.warning(f"多期 Excel 统计表跳过: {e}")
+
+        # ---------- 模块十：HTML + Word 报告 ----------
+        try:
+            rep_files = build_change_report(
+                output_dir,
+                context={
+                    "periods": period_meta,
+                    "reg_results": [rr for rr in reg_results if rr is not None],
+                    "pair_summaries": pair_summaries,
+                    "shoreline_stats": shoreline_stats,
+                    "changes_gdf": changes_gdf,
+                    "four_issues_gdf": four_gdf,
+                    "map_paths": map_paths,
+                    "snapshots": snapshots_meta,
+                    "aux": {
+                        "admin_source_label": label,
+                        "scope_notice": scope_notice,
+                        "buffer_m": buffer_m,
+                        "worldcover_label": (cfg.get("auxiliary_data") or {}).get("worldcover_label", "ESA WorldCover 2021 v200 (10m, CC BY 4.0, 辅助参考)"),
+                        "worldcover": bool(worldcover),
+                    },
+                    "dataset_info": dataset_info,
+                    "license_policy": registry.license_policy,
+                    "registry_plugins": registry.snapshot().get("plugins", []),
+                },
+            )
+            deliverable_files["report_html"] = rep_files.get("html", "")
+            deliverable_files["report_docx"] = rep_files.get("docx", "")
+        except Exception as e:
+            logger.warning(f"多期分析报告生成跳过: {e}")
+
         # ---------- QA eval bundle ----------
         if eval_bundle_dir:
             manifest_path = export_change_eval_bundle(
@@ -344,6 +515,7 @@ def run_multi_period(
             "registration_results": reg_results,
             "output_dir": output_dir,
             "eval_bundle_files": bundle_files,
+            "deliverable_files": deliverable_files,
             "registry": registry,
             "license_policy": registry.license_policy,
             "plugins_used": sorted(set(per_period_plugins + ["mask_spectral_diff", "reach_bilateral_v2", "multi_evidence_v2"])),

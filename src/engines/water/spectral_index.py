@@ -114,7 +114,7 @@ class _ReflectanceTileAdapter:
 
 
 def _local_otsu_mask(index_map: np.ndarray, valid: np.ndarray, grid: int, min_valid: int = 30) -> Tuple[np.ndarray, List[float]]:
-    """子块自适应 Otsu（低水体占比/窄河道防漏检）。"""
+    """子块自适应 Otsu（带单峰/无水体门禁，防止把纯陆地子块强行二分误判为水体）。"""
     h, w = index_map.shape
     g = max(1, int(grid))
     out = np.zeros((h, w), dtype=bool)
@@ -128,13 +128,24 @@ def _local_otsu_mask(index_map: np.ndarray, valid: np.ndarray, grid: int, min_va
             vals = block[vb]
             if vals.size < 8:
                 continue
+            # 门禁1：纯陆地单峰子块（98 分位 < 0.05）直接跳过
+            if float(np.percentile(vals, 98)) < 0.05:
+                continue
             try:
                 if float(np.ptp(vals)) < 1e-5:
-                    t = float(np.mean(vals))
-                else:
-                    t = float(threshold_otsu(vals))
+                    continue
+                t = float(threshold_otsu(vals))
             except Exception:
-                t = float(np.median(vals))
+                continue
+            # 门禁2：阈值不低于 0
+            t = max(t, 0.0)
+            low = vals[vals <= t]
+            high = vals[vals > t]
+            if low.size == 0 or high.size == 0:
+                continue
+            # 门禁3：阈值两侧均值差必须显著
+            if abs(float(np.mean(high)) - float(np.mean(low))) < 0.10:
+                continue
             thresholds.append(t)
             out[y0:y1, x0:x1] = vb & (block > t)
     return out, thresholds
@@ -295,6 +306,32 @@ class MsPhysGmmExtractor(_MSPluginBase):
         prob[~valid_full] = 0.0
         mask = ((prob >= float(cfg.prob_threshold)) & valid_full)
 
+        # 计算全图光谱上下文供边界优化与局部 Otsu 护栏使用（分块流式，内存恒定）
+        ctx_wrapper = _ReflectanceTileAdapter(adapter, band_tuple, include_valid=False)
+
+        def _ctx_infer(tiles):
+            outs = []
+            for t in tiles:
+                f, nm = _features_from_refl(t, role_pos, use_awei, profile)
+                zero = np.zeros(t.shape[1:], dtype=np.float32)
+                nd = f[nm.index("NDVI")] if "NDVI" in nm else zero
+                mn = f[nm.index("MNDWI")] if "MNDWI" in nm else zero
+                aw = f[nm.index("AWEI_sh")] if "AWEI_sh" in nm else zero
+                outs.append(np.stack([nd, mn, aw], axis=0).astype(np.float32))
+            return outs
+
+        ctx_engine = TiledInferenceEngine(
+            tile_size=int(cfg.tile_size), overlap=int(cfg.tile_overlap), batch_size=4, blank_threshold=0.0
+        )
+        ctx_arr = ctx_engine.run(
+            ctx_wrapper, _ctx_infer, bands=tuple(range(1, n_spec + 1)), output_scale=1.0, skip_blank=False
+        )
+        spectral_context = {
+            "ndvi": ctx_arr[0] if ctx_arr.ndim == 3 else np.zeros((adapter.height, adapter.width), np.float32),
+            "mndwi": ctx_arr[1] if ctx_arr.ndim == 3 else np.zeros((adapter.height, adapter.width), np.float32),
+            "awei_sh": ctx_arr[2] if ctx_arr.ndim == 3 else np.zeros((adapter.height, adapter.width), np.float32),
+        }
+
         valid_count = int(valid_full.sum())
         water_ratio = float((mask & valid_full).sum()) / max(valid_count, 1)
         threshold_info: Dict[str, object] = {
@@ -336,6 +373,9 @@ class MsPhysGmmExtractor(_MSPluginBase):
                     index_map, valid_full, int(cfg.local_otsu_grid)
                 )
                 recovered = local_mask & valid_full
+                if guard_ndvi:
+                    # 局部 Otsu 恢复分支同步施加 NDVI 植被护栏
+                    recovered &= ~(spectral_context["ndvi"] >= cfg.ndvi_guard_max)
                 mask = mask | recovered
                 # 更新恢复区概率（归一化到 [0,1]）
                 idx_norm = np.clip((index_map + 1.0) / 2.0, 0.0, 1.0)
@@ -354,7 +394,8 @@ class MsPhysGmmExtractor(_MSPluginBase):
         # ---- 4) 边界优化 ----
         refiner = BoundaryRefiner()
         mask_ref, prob_ref, refine_log = refiner.refine(
-            mask.astype(np.uint8), prob, valid_full.astype(np.uint8), adapter, cfg
+            mask.astype(np.uint8), prob, valid_full.astype(np.uint8), adapter, cfg,
+            spectral_context=spectral_context,
         )
 
         cloud_pixels = int(cloud_full.sum())
@@ -434,8 +475,14 @@ class MsPhysOtsuExtractor(_MSPluginBase):
         prob[~valid] = 0.0
         indices_used = [n for n in feat_names if n in ("NDWI", "MNDWI", "AWEI_nsh", "AWEI_sh")]
         threshold_info = {"otsu_threshold": round(thr, 6), "primary_index": primary_name}
+        spectral_context = {
+            "ndvi": feats[feat_names.index("NDVI")] if "NDVI" in feat_names else np.zeros_like(idx_map, dtype=np.float32),
+            "mndwi": feats[feat_names.index("MNDWI")] if "MNDWI" in feat_names else np.zeros_like(idx_map, dtype=np.float32),
+            "awei_sh": feats[feat_names.index("AWEI_sh")] if "AWEI_sh" in feat_names else np.zeros_like(idx_map, dtype=np.float32),
+        }
         mask_ref, prob_ref, refine_log = BoundaryRefiner().refine(
-            mask.astype(np.uint8), prob, valid.astype(np.uint8), adapter, cfg
+            mask.astype(np.uint8), prob, valid.astype(np.uint8), adapter, cfg,
+            spectral_context=spectral_context,
         )
         quality = {
             "calib_mode": profile.calib_mode,

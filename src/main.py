@@ -32,7 +32,7 @@ def cmd_single(args):
     plugin = getattr(args, "water_plugin", "auto") or "auto"
     bundle = getattr(args, "export_eval_bundle", None)
     policy = getattr(args, "license_policy", None)
-    if bundle or plugin != "auto" or policy:
+    if bundle or plugin != "auto" or policy or getattr(args, "admin_vector", None):
         from src.services.pipelines.water_pipeline import run_commercial_single
 
         if plugin == "auto" and getattr(args, "water_method", "auto") in (
@@ -42,12 +42,18 @@ def cmd_single(args):
         out_dir = args.output
         if bundle and (not out_dir or out_dir == "data/output"):
             out_dir = bundle
+        aux_cfg = {}
+        admin_vec = getattr(args, "admin_vector", None)
+        if admin_vec:
+            aux_cfg["admin_vector_path"] = admin_vec
+            aux_cfg["admin_source_label"] = getattr(args, "admin_source_label", None) or "外部行政区矢量（用户提供；请核对数据来源、年份与精度）"
         res = run_commercial_single(
             args.input,
             output_dir=out_dir,
             eval_bundle_dir=bundle,
             plugin_name=plugin,
             license_policy=policy,
+            aux_config=aux_cfg or None,
         )
         stats = res.get("stats", {})
         print(f"商用合规单期分析完成: 图斑 {stats.get('总水域数量', 0)} 个, "
@@ -75,8 +81,57 @@ def cmd_single(args):
     return result
 
 
+def _split_times(times_arg):
+    if not times_arg:
+        return None
+    return [t.strip() for t in str(times_arg).split(",") if t.strip()]
+
+
 def cmd_compare(args):
-    """两期影像对比"""
+    """两期影像对比：默认 legacy 兼容路径；提供 --export-eval-bundle/--admin-vector/
+    --scope-vector/--buffer-m/--water-plugin/--license-policy 等参数时走商用合规新多期流水线。"""
+    commercial = bool(
+        getattr(args, "export_eval_bundle", None)
+        or getattr(args, "admin_vector", None)
+        or getattr(args, "scope_vector", None)
+        or getattr(args, "buffer_m", None) is not None
+        or getattr(args, "water_plugin", "auto") != "auto"
+        or getattr(args, "license_policy", None)
+    )
+    if commercial:
+        from src.services.pipelines.multi_pipeline import run_multi_period
+
+        plugin = getattr(args, "water_plugin", "auto") or "auto"
+        if plugin == "auto" and getattr(args, "water_method", "auto") in (
+            "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg"
+        ):
+            plugin = args.water_method
+        bundle = getattr(args, "export_eval_bundle", None)
+        out_dir = args.output
+        if bundle and (not out_dir or out_dir == "data/output"):
+            out_dir = bundle
+        ds = None
+        if getattr(args, "dataset_name", None) or getattr(args, "dataset_license", None):
+            ds = {"name": getattr(args, "dataset_name", None) or "未提供",
+                  "license": getattr(args, "dataset_license", None) or "未提供"}
+        res = run_multi_period(
+            [args.tif1, args.tif2],
+            output_dir=out_dir,
+            eval_bundle_dir=bundle,
+            admin_vector=getattr(args, "admin_vector", None),
+            admin_source_label=getattr(args, "admin_source_label", None),
+            scope_vector=getattr(args, "scope_vector", None),
+            buffer_m=float(getattr(args, "buffer_m", None) if getattr(args, "buffer_m", None) is not None else 50.0),
+            worldcover=getattr(args, "worldcover", None),
+            license_policy=getattr(args, "license_policy", None),
+            plugin_name=plugin,
+            image_times=_split_times(getattr(args, "times", None)),
+            dataset_info=ds,
+        )
+        print(f"多期商用合规分析完成: 变化图斑 {len(res.get('changes_gdf', []))} 个, "
+              f"疑似四乱 {res.get('four_issue_count', 0)} 个, 输出目录: {out_dir}")
+        return res
+
     analyzer = WaterAnalyzer(
         model_path=args.model,
         output_dir=args.output,
@@ -95,6 +150,47 @@ def cmd_compare(args):
         conf_threshold=args.conf,
     )
     return result
+
+
+def cmd_series(args):
+    """两期及以上（≥3 期支持 LRR）多期序列融合分析（商用合规新流水线）。"""
+    from src.services.pipelines.multi_pipeline import run_multi_period
+
+    if len(args.images) < 2:
+        raise SystemExit("series 至少需要 2 期影像")
+    plugin = args.water_plugin or "auto"
+    if plugin == "auto" and args.water_method in (
+        "ms_phys_gmm", "ms_phys_otsu", "smp_rgb_water", "rgb_phys_morph", "rgb_smp_seg"
+    ):
+        plugin = args.water_method
+    bundle = args.export_eval_bundle
+    out_dir = args.output
+    if bundle and (not out_dir or out_dir == "data/output"):
+        out_dir = bundle
+    ds = None
+    if args.dataset_name or args.dataset_license:
+        ds = {"name": args.dataset_name or "未提供", "license": args.dataset_license or "未提供"}
+    res = run_multi_period(
+        args.images,
+        output_dir=out_dir,
+        eval_bundle_dir=bundle,
+        admin_vector=args.admin_vector,
+        admin_source_label=args.admin_source_label,
+        scope_vector=args.scope_vector,
+        buffer_m=float(args.buffer_m if args.buffer_m is not None else 50.0),
+        worldcover=args.worldcover,
+        license_policy=args.license_policy,
+        plugin_name=plugin,
+        image_times=_split_times(args.times),
+        dataset_info=ds,
+    )
+    stats = res.get("shoreline_stats", {})
+    print(f"多期序列分析完成: {len(args.images)} 期, 变化图斑 {len(res.get('changes_gdf', []))} 个, "
+          f"疑似四乱 {res.get('four_issue_count', 0)} 个, 岸线平均 LRR={stats.get('mean_lrr_m_per_yr')}")
+    print(f"输出目录: {out_dir}")
+    if bundle:
+        print(f"评测产物包: {bundle}")
+    return res
 
 
 def cmd_batch(args):
@@ -164,6 +260,8 @@ def main():
                           help="导出 QA 离线评测产物包（water_mask.tif/valid_mask.tif/water_bodies.geojson/run_manifest.json）")
     p_single.add_argument("--license-policy", default=None,
                           help="许可证策略 (默认读取 configs/algorithms.yaml: commercial_compliant)")
+    p_single.add_argument("--admin-vector", default=None, help="可选：外部行政区划矢量路径（如 geoBoundaries China ADM3 GeoJSON）")
+    p_single.add_argument("--admin-source-label", default=None, help="行政区矢量来源/版本/许可标注")
     p_single.set_defaults(func=cmd_single)
 
     # ---- compare ----
@@ -181,7 +279,37 @@ def main():
     p_compare.add_argument("--no-slicing", action="store_true", help="禁用大图滑窗切片推理")
     p_compare.add_argument("--tinycd", action="store_true", help="开启岸线缓冲区 TinyCD 像素级变化兜底")
     p_compare.add_argument("--no-viz", action="store_true", help="跳过可视化")
+    # 商用合规新多期流水线参数（提供任一即启用）
+    p_compare.add_argument("--water-plugin", default="auto", help="商用合规水体插件 (auto/ms_phys_gmm/ms_phys_otsu/smp_rgb_water/rgb_phys_morph)")
+    p_compare.add_argument("--export-eval-bundle", default=None, metavar="BUNDLE_DIR", help="导出 QA 多期评测产物包")
+    p_compare.add_argument("--admin-vector", default=None, help="外部行政区划矢量路径")
+    p_compare.add_argument("--admin-source-label", default=None, help="行政区矢量来源标注")
+    p_compare.add_argument("--scope-vector", default=None, help="外部法定河湖管理范围矢量路径")
+    p_compare.add_argument("--buffer-m", type=float, default=None, help="估算管理范围缓冲距离(米，默认 50)")
+    p_compare.add_argument("--worldcover", default=None, help="可选 ESA WorldCover GeoTIFF（仅辅助证据）")
+    p_compare.add_argument("--license-policy", default=None, help="许可证策略")
+    p_compare.add_argument("--times", default=None, help="逗号分隔的影像采集时间（按顺序补填）")
+    p_compare.add_argument("--dataset-name", default=None, help="测试数据集名称（写入 run_manifest）")
+    p_compare.add_argument("--dataset-license", default=None, help="测试数据集许可证（写入 run_manifest）")
     p_compare.set_defaults(func=cmd_compare)
+
+    # ---- series ----
+    p_series = subparsers.add_parser("series", help="多期影像序列分析（≥2 期，≥3 期支持岸线 LRR）")
+    p_series.add_argument("images", nargs="+", help="按采集时间排序的影像路径（≥2 期）")
+    p_series.add_argument("-o", "--output", default="data/output", help="输出目录")
+    p_series.add_argument("--water-method", default="auto", help="水体提取引擎/插件兼容参数")
+    p_series.add_argument("--water-plugin", default="auto", help="商用合规水体插件 (auto/ms_phys_gmm/ms_phys_otsu/smp_rgb_water/rgb_phys_morph)")
+    p_series.add_argument("--export-eval-bundle", default=None, metavar="BUNDLE_DIR", help="导出 QA 多期评测产物包")
+    p_series.add_argument("--admin-vector", default=None, help="外部行政区划矢量路径")
+    p_series.add_argument("--admin-source-label", default=None, help="行政区矢量来源标注")
+    p_series.add_argument("--scope-vector", default=None, help="外部法定河湖管理范围矢量路径")
+    p_series.add_argument("--buffer-m", type=float, default=50.0, help="估算管理范围缓冲距离(米，默认 50)")
+    p_series.add_argument("--worldcover", default=None, help="可选 ESA WorldCover GeoTIFF（仅辅助证据）")
+    p_series.add_argument("--license-policy", default=None, help="许可证策略")
+    p_series.add_argument("--times", default=None, help="逗号分隔的影像采集时间（按顺序补填）")
+    p_series.add_argument("--dataset-name", default=None, help="测试数据集名称")
+    p_series.add_argument("--dataset-license", default=None, help="测试数据集许可证")
+    p_series.set_defaults(func=cmd_series)
 
     # ---- batch ----
     p_batch = subparsers.add_parser("batch", help="批量影像处理")

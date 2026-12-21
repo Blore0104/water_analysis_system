@@ -12,7 +12,10 @@ from src.domain.water_metrics.repository import WaterRepository
 from src.domain.water_metrics.vectorizer import WaterVectorizer
 from src.engines.registry import PluginRegistry, default_registry
 from src.engines.water.base import water_config_from_dict
+from src.services.export.deliverables import export_water_excel
 from src.services.export.water_archive import export_eval_bundle, export_water_archive
+from src.services.report.maps import plot_water_thematic_map
+from src.services.report.report_builder import build_water_report
 
 logger = logging.getLogger("WaterAnalysis")
 
@@ -88,6 +91,57 @@ def run_commercial_single(
             "inserted_rows": inserted,
             **archive_files,
         }
+
+        # 模块十：专题图（CRS extent 精确对齐 + 真彩色自适应拉伸）
+        map_path = ""
+        try:
+            map_path = plot_water_thematic_map(
+                adapter, water_gdf, os.path.join(output_dir, "water_bodies_map.png"),
+                title="水域识别专题图", image_time=record.image_time or "",
+            )
+            output_files["thematic_map"] = map_path
+        except Exception as e:
+            logger.warning(f"水域专题图生成跳过: {e}")
+
+        # 模块九：Excel 统计表
+        try:
+            buffer_m = float((cfg.get("four_issues") or {}).get("mgmt_buffer_m", 50.0))
+            excel_path = export_water_excel(
+                water_gdf, vec["stats"], os.path.join(output_dir, "water_statistics.xlsx"),
+                context={
+                    "admin_source_label": aux.get("admin_source_label", "无数据源"),
+                    "buffer_m": buffer_m,
+                    "dataset_info": dataset_info,
+                },
+            )
+            output_files["excel"] = excel_path
+        except Exception as e:
+            logger.warning(f"水域 Excel 统计表生成跳过: {e}")
+
+        # 模块十：HTML + Word 报告
+        try:
+            rep_files = build_water_report(
+                output_dir,
+                context={
+                    "record": record,
+                    "stats": vec["stats"],
+                    "water_gdf": water_gdf,
+                    "plugin_used": result.plugin_used,
+                    "quality": result.quality or {},
+                    "map_path": map_path,
+                    "aux": {
+                        "admin_source_label": aux.get("admin_source_label", "无数据源"),
+                        "buffer_m": float((cfg.get("four_issues") or {}).get("mgmt_buffer_m", 50.0)),
+                    },
+                    "dataset_info": dataset_info,
+                    "license_policy": registry.license_policy,
+                    "registry_plugins": registry.snapshot().get("plugins", []),
+                },
+            )
+            output_files["report_html"] = rep_files.get("html", "")
+            output_files["report_docx"] = rep_files.get("docx", "")
+        except Exception as e:
+            logger.warning(f"水域分析报告生成跳过: {e}")
 
         bundle_manifest = None
         if eval_bundle_dir:

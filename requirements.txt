@@ -27,3 +27,5 @@ networkx>=3.2
 transformers>=4.45.0
 # 单元测试
 pytest>=8.0.0
+# Word 报告生成（MIT License）
+python-docx>=1.1.0

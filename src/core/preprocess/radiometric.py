@@ -24,35 +24,38 @@ def calibrate_raw_array(
     将 DN 转为 float32 反射率 [0, 1]；NoData 位置填 np.nan。
     raw 形状任意 (H,W) 或 (C,H,W)。
     """
-    arr = np.asarray(raw, dtype=np.float32)
-    mode = str(calib_mode or "uncalibrated")
-    if mode == "landsat_c2_sr":
-        rho = arr * 2.75e-5 - 0.2
-    elif mode == "s2_boa_10000":
-        rho = (arr + float(boa_offset)) / 10000.0
-    elif mode == "uint8_norm":
-        rho = arr / 255.0
-    elif mode == "float01":
-        rho = arr
-    elif mode == "empirical_quantile":
-        rho = arr.copy()
-        sample = rho[np.isfinite(rho)]
-        if sample.size > 16:
-            lo, hi = np.percentile(sample, [2, 98])
-            if hi > lo:
-                rho = (rho - lo) / (hi - lo)
-    else:
-        # 未定标：仅按 dtype 上限缩放用于特征计算，明确标记 calib_mode=uncalibrated
-        if dtype_str and dtype_str.startswith("uint"):
-            maxv = float(np.iinfo(np.dtype(dtype_str)).max)
-            rho = arr / max(maxv, 1.0)
-        else:
-            maxv = float(np.nanmax(np.abs(arr))) if arr.size else 1.0
-            rho = arr / maxv if maxv > 0 else arr
-    rho = np.clip(rho, 0.0, 1.0).astype(np.float32)
+    raw_arr = np.asarray(raw, dtype=np.float32)
+    arr = raw_arr.copy()
+    # NoData 必须在定标/分位数/最大值归一化之前置为 NaN，避免 -9999/黑边污染统计
     if nodata is not None:
-        nd = np.isclose(np.asarray(raw, dtype=np.float32), float(nodata))
-        rho[nd] = np.nan
+        arr[np.isclose(raw_arr, float(nodata), equal_nan=False)] = np.nan
+    mode = str(calib_mode or "uncalibrated")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "landsat_c2_sr":
+            rho = arr * 2.75e-5 - 0.2
+        elif mode == "s2_boa_10000":
+            rho = (arr + float(boa_offset)) / 10000.0
+        elif mode == "uint8_norm":
+            rho = arr / 255.0
+        elif mode == "float01":
+            rho = arr
+        elif mode == "empirical_quantile":
+            rho = arr.copy()
+            sample = rho[np.isfinite(rho)]
+            if sample.size > 16:
+                lo, hi = np.percentile(sample, [2, 98])
+                if hi > lo:
+                    rho = (rho - lo) / (hi - lo)
+        else:
+            # 未定标：仅按 dtype 上限缩放用于特征计算，明确标记 calib_mode=uncalibrated
+            if dtype_str and dtype_str.startswith("uint"):
+                maxv = float(np.iinfo(np.dtype(dtype_str)).max)
+                rho = arr / max(maxv, 1.0)
+            else:
+                finite = np.isfinite(arr)
+                maxv = float(np.nanmax(np.abs(arr[finite]))) if finite.any() else 1.0
+                rho = arr / maxv if maxv > 0 else arr
+    rho = np.where(np.isfinite(rho), np.clip(rho, 0.0, 1.0), np.nan).astype(np.float32)
     return rho
 
 

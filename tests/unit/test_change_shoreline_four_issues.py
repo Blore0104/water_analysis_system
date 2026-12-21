@@ -219,3 +219,34 @@ def test_three_period_series_lrr_and_eval_bundle_contract(tmp_path):
     with open(bundle / "fields_map_change.csv", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     assert rows and all(int(r["byte_len"]) <= 10 for r in rows)
+
+
+def test_module5_consumes_aligned_valid_mask_path_and_baseline_valid(tmp_path):
+    # 基准期有云块，待配准期网格错位 -> 消费 aligned_valid_mask_path 与基准期 valid_mask 交集，边缘黑边不被误检
+    h, w = 90, 110
+    r1, s1 = _make_scene(h, w)
+    _paint(r1, s1, 40, 55, 20, 90, WATER, 6)
+    _paint(r1, s1, 5, 15, 75, 100, (0.9, 0.9, 0.9, 0.9, 0.9, 0.9), 9)  # 基准期云块
+    r2, s2 = _make_scene(h, w)
+    _paint(r2, s2, 40, 55, 20, 90, WATER, 6)
+    p1 = _write_scene(tmp_path / "var_20240115.tif", r1, s1)
+    # 写入第二期时平移 origin +20m，制造网格错位与左边缘无数据黑边
+    dn = np.rint(r2 * 10000.0).astype(np.int16)
+    dn[6] = np.rint(s2).astype(np.int16)
+    p2 = str(tmp_path / "var_20240715.tif")
+    with rasterio.open(
+        p2, "w", driver="GTiff", height=h, width=w, count=7, dtype="int16",
+        crs="EPSG:32648", transform=from_origin(500020.0, 3200000.0, 10.0, 10.0),
+    ) as dst:
+        dst.write(dn)
+        dst.descriptions = S2_DESCS
+
+    res = run_multi_period([p1, p2], output_dir=str(tmp_path / "out_var"))
+    rr = res["registration_results"][-1]
+    assert rr is not None and rr.reg_status in ("grid_only", "failed_fallback")
+    vm = res["valid_mask"]
+    # 基准期云块区域被剔除（联合 valid_mask 交集）
+    assert int(vm[8:12, 80:95].sum()) == 0
+    # 网格错位边缘（左侧无数据黑边）valid_mask 为 0，且变化掩膜覆盖为 0
+    assert int(vm[:, :2].sum()) == 0
+    assert int(res["change_mask"][:, :2].sum()) == 0

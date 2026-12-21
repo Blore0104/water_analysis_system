@@ -419,3 +419,61 @@ def test_batch_discover_images_and_process_directory_patterns_recursive(tmp_path
     calls.clear()
     bp.process_directory(str(root), patterns=["*.tif"], recursive=True)
     assert set(calls) == {"a.tif", "b.TIF", "c.tif"} or set(calls) == {"a.tif", "b.tif", "c.tif"}
+
+
+def test_closure_registration_ransac_scale_and_center_shift_gate(monkeypatch):
+    from types import SimpleNamespace
+    from src.core.preprocess import registration as regmod
+    from src.core.preprocess.registration import FeatureRegistrator, RegistrationConfig
+
+    ref_w, ref_h = 2000, 1000
+    sx, sy = 2.0, 2.0
+    work_w, work_h = int(ref_w / sx), int(ref_h / sy)
+    cw_x, cw_y = ref_w / (2.0 * sx), ref_h / (2.0 * sy)  # 工作尺度图像中心
+    theta = math.radians(1.0)  # 合法微旋转（<2°）
+    # 绕图像中心旋转 1°：原点平移较大（≈17.8 全分辨率像素→177m>50m），但中心位移≈0
+    M_work = np.array([
+        [math.cos(theta), -math.sin(theta), cw_x - math.cos(theta) * cw_x + math.sin(theta) * cw_y],
+        [math.sin(theta), math.cos(theta), cw_y - math.sin(theta) * cw_x - math.cos(theta) * cw_y],
+    ], dtype=np.float64)
+    pts_t = np.array([[cw_x + 100 * math.cos(i), cw_y + 80 * math.sin(i)] for i in range(40)], dtype=np.float32)
+    pts_t[:, 0] = np.clip(pts_t[:, 0], 1, work_w - 2)
+    pts_t[:, 1] = np.clip(pts_t[:, 1], 1, work_h - 2)
+    hom = np.column_stack([pts_t, np.ones(len(pts_t))])
+    pts_r = (hom @ M_work.T).astype(np.float32)
+
+    calls = {"n": 0}
+    class FakeDet:
+        def detectAndCompute(self, gray, mask):
+            calls["n"] += 1
+            pts = pts_r if calls["n"] == 1 else pts_t  # 先 ref 后 target
+            kps = [SimpleNamespace(pt=(float(x), float(y))) for x, y in pts]
+            return kps, np.ones((len(pts), 2), dtype=np.float32)
+    class FakeMatch:
+        def __init__(self, i, dist):
+            self.queryIdx = i; self.trainIdx = i; self.distance = dist
+    class FakeMatcher:
+        def __init__(self, norm):
+            pass
+        def knnMatch(self, desc_t, desc_r, k=2):
+            return [[FakeMatch(i, 0.1), FakeMatch(i, 0.9)] for i in range(len(desc_t))]
+    captured = {}
+    def fake_estimate(src, dst, method=None, ransacReprojThreshold=None):
+        captured["thresh"] = ransacReprojThreshold
+        return M_work.copy(), np.ones((len(src), 1), dtype=np.uint8)
+    monkeypatch.setattr(regmod.cv2, "AKAZE_create", lambda *a, **k: FakeDet())
+    monkeypatch.setattr(regmod.cv2, "BFMatcher", FakeMatcher)
+    monkeypatch.setattr(regmod.cv2, "estimateAffinePartial2D", fake_estimate)
+
+    gray = np.zeros((work_h, work_w), dtype=np.uint8)
+    mask = np.full((work_h, work_w), 255, dtype=np.uint8)
+    cfg = RegistrationConfig(plugin_name="feature_akaze", ransac_reproj_px=2.0, max_shift_m=50.0)
+    res = FeatureRegistrator()._detect_and_estimate(
+        "feature_akaze", gray, mask, gray, mask, cfg, sx, sy, 10.0, ref_w, ref_h
+    )
+    assert res is not None
+    # RANSAC 阈值按降采样比缩小：2.0 / max(sx,sy)=1.0
+    assert captured["thresh"] == pytest.approx(1.0, abs=1e-6)
+    # 中心位移门禁：合法微旋转在中心的位移≈0，不再因原点杠杆偏移误触 max_shift_m
+    assert res["pass_gates"] is True, res["gate_reasons"]
+    assert abs(res["shift_x_m"]) < 5.0 and abs(res["shift_y_m"]) < 5.0

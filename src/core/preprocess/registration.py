@@ -300,7 +300,9 @@ class FeatureRegistrator(SpatialRegistrator):
                 continue
             seen.add(name)
             try:
-                res = self._detect_and_estimate(name, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m)
+                res = self._detect_and_estimate(
+                    name, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m, ref_w, ref_h
+                )
             except Exception as e:
                 warnings.append(f"特征配准 {name} 异常：{e}")
                 continue
@@ -432,7 +434,8 @@ class FeatureRegistrator(SpatialRegistrator):
             mask &= ~water
         return gray, mask.astype(np.uint8) * 255
 
-    def _detect_and_estimate(self, name, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m):
+    def _detect_and_estimate(self, name, gray_r, mask_r, gray_t, mask_t, cfg, sx, sy, gsd_m,
+                             ref_w: int, ref_h: int):
         def _make_det(kind):
             if kind == "feature_sift":
                 if not hasattr(cv2, "SIFT_create"):
@@ -464,8 +467,10 @@ class FeatureRegistrator(SpatialRegistrator):
         pts_t = np.float32([kp_t[m.queryIdx].pt for m in good])
         pts_r = np.float32([kp_r[m.trainIdx].pt for m in good])
         try:
+            # 门限按全分辨率像素定义，换算到工作尺度需除以降采样比 max(sx, sy)
+            ransac_thresh_work = float(cfg.ransac_reproj_px) / max(sx, sy, 1.0)
             M, inliers = cv2.estimateAffinePartial2D(
-                pts_t, pts_r, method=cv2.RANSAC, ransacReprojThreshold=float(cfg.ransac_reproj_px)
+                pts_t, pts_r, method=cv2.RANSAC, ransacReprojThreshold=ransac_thresh_work
             )
         except Exception:
             return None
@@ -504,7 +509,11 @@ class FeatureRegistrator(SpatialRegistrator):
         gt = np.column_stack([pts_r[:, 0] * sx, pts_r[:, 1] * sy])
         diff = pred[inl] - gt[inl]
         rmse = float(np.sqrt(np.mean(np.sum(diff ** 2, axis=1))))
-        shift_x_px, shift_y_px = float(M_full[0, 2]), float(M_full[1, 2])
+        # 平移门禁使用图像中心位移（避免微旋转在原点处产生杠杆放大误触门禁）
+        cx, cy = ref_w / 2.0, ref_h / 2.0
+        center_trans = M_full @ np.array([cx, cy, 1.0])
+        shift_x_px = float(center_trans[0] - cx)
+        shift_y_px = float(center_trans[1] - cy)
         shift_x_m, shift_y_m = shift_x_px * gsd_m, shift_y_px * gsd_m
         shift_m = math.hypot(shift_x_m, shift_y_m)
         rot_deg = abs(math.degrees(math.atan2(M_full[1, 0], M_full[0, 0])))

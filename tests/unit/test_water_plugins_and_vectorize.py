@@ -419,3 +419,89 @@ def test_legacy_extract_water_mask_commercial_skips_noncommercial_deep(tmp_path)
     assert q["mode"] != "rgb_deep_seg"
     assert "transformers" not in sys.modules, "商用默认模式不得加载 LoveDA/SegFormer"
     assert "ultralytics" not in sys.modules
+
+
+def test_closure_local_otsu_mask_gates_and_nodata_premask(tmp_path):
+    from src.engines.water.spectral_index import _local_otsu_mask
+    from src.core.preprocess.radiometric import calibrate_raw_array
+
+    rng = np.random.default_rng(0)
+    land = (np.full((64, 64), -0.35, dtype=np.float32) + rng.normal(0, 0.015, (64, 64))).astype(np.float32)
+    valid = np.ones((64, 64), dtype=bool)
+    m_land, thr_land = _local_otsu_mask(land, valid, grid=4)
+    assert not m_land.any(), "纯陆地单峰子块不得被局部 Otsu 二分误判为水体"
+    assert thr_land == []
+
+    idx = np.full((64, 64), -0.30, dtype=np.float32)
+    idx[10:22, 10:22] = 0.78
+    m_water, thr_water = _local_otsu_mask(idx, valid, grid=4)
+    assert m_water[15, 15]
+    assert int(m_water.sum()) > 50
+    assert thr_water and all(t >= 0.0 for t in thr_water)
+
+    # NoData 必须在定标/分位/最大归一化前置 NaN
+    raw = np.concatenate([np.arange(1, 101, dtype=np.float32), np.array([-9999.0], dtype=np.float32)])
+    q = calibrate_raw_array(raw, "empirical_quantile", nodata=-9999.0)
+    assert np.isnan(q[-1])
+    assert q[0] < 0.15 and q[98] > 0.90
+
+    u = calibrate_raw_array(np.array([1.0, 2.0, 3.0, 4.0, -9999.0], dtype=np.float32),
+                            "uncalibrated", nodata=-9999.0)
+    assert np.isnan(u[-1])
+    assert float(np.nanmax(u)) > 0.9
+
+
+def test_closure_vectorizer_aliases_layer_sync_and_subpixel_flag(tmp_path):
+    tif, _ = _write_s2_scene(tmp_path)
+    with RasterioDatasetAdapter(tif) as adapter:
+        res = MsPhysGmmExtractor().extract(
+            adapter, WaterExtractConfig(cluster_components=6, cluster_samples=20000)
+        )
+        ref = gpd.GeoDataFrame(
+            {"name": ["测试河"], "type_cn": ["河道"]},
+            geometry=[box(500000, 3199500, 503000, 3199900)], crs="EPSG:32648",
+        )
+        ref_path = str(tmp_path / "ref.geojson")
+        ref.to_file(ref_path, driver="GeoJSON")
+        vec = WaterVectorizer(aux_config={"water_ref_vector_path": ref_path}).vectorize(adapter, res)
+        g2 = vec["water_gdf"]
+        assert vec["stats"]["subpixel_contour"] is False
+        matched = g2[g2["name_source"] == "reference"]
+        assert len(matched) > 0
+        assert (matched["type"] == matched["water_type"]).all()
+        assert (matched["type_cn"] == matched["water_type_cn"]).all()
+        matched_ids = set(matched["id"].astype(int).tolist())
+        for layer_key in ("shorelines_gdf", "centerlines_gdf"):
+            layer = vec[layer_key]
+            if layer is None or len(layer) == 0:
+                continue
+            sub = layer[layer["water_id"].astype(int).isin(matched_ids)]
+            for _, lr in sub.iterrows():
+                row = matched[matched["id"].astype(int) == int(lr["water_id"])].iloc[0]
+                assert lr["name"] == row["name"]
+                if "water_type" in layer.columns:
+                    assert lr["water_type"] == row["water_type"]
+
+
+def test_closure_refiner_spectral_context_suppression_count():
+    from types import SimpleNamespace
+    from src.engines.water.refiner import BoundaryRefiner
+    from src.core.raster.adapter import BandProfile
+
+    class FakeAdapter:
+        def get_band_profile(self):
+            return BandProfile(gsd_m=10.0)
+
+    mask = np.ones((20, 20), dtype=np.uint8)
+    prob = np.full((20, 20), 0.8, dtype=np.float32)
+    valid = np.ones((20, 20), dtype=np.uint8)
+    ctx = {
+        "ndvi": np.full((20, 20), 0.5, dtype=np.float32),
+        "mndwi": np.full((20, 20), 0.2, dtype=np.float32),
+        "awei_sh": np.full((20, 20), 0.3, dtype=np.float32),
+    }
+    m2, p2, log = BoundaryRefiner().refine(mask, prob, valid, FakeAdapter(), WaterExtractConfig(), spectral_context=ctx)
+    assert int(m2.sum()) == 0
+    step = log["shadow_building_suppress"]
+    assert step["suppressed_pixels"] == 400
+    assert step["pixels_after"] == 0

@@ -370,6 +370,17 @@ class WaterVectorizer:
             if not r.get("name"):
                 water_gdf.at[idx, "name"] = f"{r.get('water_type_cn', '其他')}_{idx + 1:03d}"
                 water_gdf.at[idx, "name_source"] = "auto"
+        # 外部名录挂接可能更新 name/water_type：同步回刷 legacy 别名与岸线/中心线图层
+        water_gdf["type"] = water_gdf["water_type"]
+        water_gdf["type_cn"] = water_gdf["water_type_cn"]
+        if len(water_gdf) > 0 and "id" in water_gdf.columns:
+            id_to_name = {int(r["id"]): str(r["name"]) for _, r in water_gdf.iterrows()}
+            id_to_type = {int(r["id"]): str(r["water_type"]) for _, r in water_gdf.iterrows()}
+            for layer in (centerlines_gdf, shorelines_gdf):
+                if layer is not None and len(layer) > 0 and "water_id" in layer.columns:
+                    layer["name"] = [id_to_name.get(int(w), str(n)) for w, n in zip(layer["water_id"], layer.get("name", [""] * len(layer)))]
+                    if "water_type" in layer.columns:
+                        layer["water_type"] = [id_to_type.get(int(w), str(t)) for w, t in zip(layer["water_id"], layer["water_type"])]
 
         total_area = float(water_gdf["area_m2"].sum()) if len(water_gdf) > 0 else 0.0
         by_type: Dict[str, Dict[str, Any]] = {}
@@ -390,6 +401,8 @@ class WaterVectorizer:
             "分类统计": by_type,
             "admin_hook": admin_meta,
             "reference_name_hook": ref_meta,
+            "subpixel_contour": False,
+            "subpixel_contour_note": "未实装 Marching Squares 亚像元外轮廓；当前使用栅格矢量化边界 + 本地 UTM 拓扑保持简化",
         }
         return {
             "water_gdf": water_gdf,
