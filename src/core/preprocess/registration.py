@@ -553,6 +553,8 @@ class FeatureRegistrator(SpatialRegistrator):
                 return cv2.SIFT_create(), cv2.NORM_L2
             if kind == "feature_orb":
                 return cv2.ORB_create(nfeatures=5000), cv2.NORM_HAMMING
+            if not hasattr(cv2, "AKAZE_create"):
+                raise RuntimeError("AKAZE 不可用")
             return cv2.AKAZE_create(), cv2.NORM_HAMMING
 
         det, norm = _make_det(name)

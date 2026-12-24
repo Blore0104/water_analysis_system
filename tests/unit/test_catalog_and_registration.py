@@ -461,7 +461,7 @@ def test_closure_registration_ransac_scale_and_center_shift_gate(monkeypatch):
     def fake_estimate(src, dst, method=None, ransacReprojThreshold=None):
         captured["thresh"] = ransacReprojThreshold
         return M_work.copy(), np.ones((len(src), 1), dtype=np.uint8)
-    monkeypatch.setattr(regmod.cv2, "AKAZE_create", lambda *a, **k: FakeDet())
+    monkeypatch.setattr(regmod.cv2, "AKAZE_create", lambda *a, **k: FakeDet(), raising=False)
     monkeypatch.setattr(regmod.cv2, "BFMatcher", FakeMatcher)
     monkeypatch.setattr(regmod.cv2, "estimateAffinePartial2D", fake_estimate)
 
